@@ -131,6 +131,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .now { position: absolute; left: -10px; right: 0; height: 0; border-top: 3px solid var(--pink); z-index: 6; mix-blend-mode: multiply; pointer-events: none; }
 .now span { position: absolute; left: 0; top: -11px; font-family: var(--f-mono); font-size: 10px; font-weight: 700; background: var(--pink); color: var(--k); padding: 1px 5px; }
 .blk { position: absolute; cursor: pointer; isolation: isolate; }
+/* paper under the ink, so the past-time dot screen doesn't print through the lighter blocks and fight the text */
+.blk::before { content: ''; position: absolute; inset: 0; background: var(--paper); }
 .blk .txt { position: relative; z-index: 2; padding: 4px 8px 3px 9px; height: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
 .blk .t1 { font-weight: 700; font-size: 14px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .blk .t2 { font-family: var(--f-mono); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
