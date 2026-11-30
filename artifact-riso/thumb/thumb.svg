@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 -285 1200 1200"><rect x="0" y="-285" width="1200" height="1200" fill="#f3efe4"/>
+  <defs>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="4.5" cy="4.5" r="2.2" fill="#3255a4"/></pattern>
+    <pattern id="kdots" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.6" fill="#1d1a19"/></pattern>
+  </defs>
+  <rect width="1200" height="630" fill="#f3efe4"/>
+  <g stroke="#1d1a19" stroke-width="2"><path d="M14 30 H44 M29 15 V45"/><path d="M1156 30 H1186 M1171 15 V45"/><path d="M14 600 H44 M29 585 V615"/><path d="M1156 600 H1186 M1171 585 V615"/></g>
+  <g font-family="Impact, 'Haettenschweiler', 'Arial Black', sans-serif" font-size="150">
+    <text x="64" y="186" fill="#ff48b0" style="mix-blend-mode:multiply">CLASSFLOW</text>
+    <text x="70" y="180" fill="#3255a4" opacity=".9" style="mix-blend-mode:multiply" transform="rotate(-.4 400 120)">CLASSFLOW</text>
+  </g>
+  <rect x="64" y="214" width="1072" height="6" fill="#1d1a19"/>
+  <g font-family="'PingFang SC','Hiragino Sans GB',sans-serif" fill="#1d1a19">
+    <text x="64" y="268" font-size="34" font-weight="600">把 ManageBac、SAT 课和一句话待办印成一张周报</text>
+    <text x="64" y="304" font-size="20" font-family="Menlo, monospace" letter-spacing="2">IB × SAT 学生周报 · 孔版印刷</text>
+  </g>
+  <g font-family="Impact, 'Arial Black', sans-serif" font-size="250">
+    <text x="58" y="590" fill="#ff48b0" style="mix-blend-mode:multiply">30</text>
+    <text x="68" y="598" fill="#3255a4" style="mix-blend-mode:multiply" transform="rotate(.6 150 500)">30</text>
+  </g>
+  <rect x="360" y="352" width="520" height="54" fill="#3255a4" opacity=".55" transform="translate(4 -3)"/>
+  <rect x="360" y="352" width="520" height="54" fill="none" stroke="#1d1a19" stroke-width="3"/>
+  <text x="378" y="388" font-family="'PingFang SC',sans-serif" font-size="24" font-weight="700" fill="#1d1a19">Math AA HL · 08:00</text>
+  <rect x="360" y="420" width="520" height="54" fill="#ff48b0" opacity=".88" transform="translate(4 -3) rotate(-.3 620 447)" style="mix-blend-mode:multiply"/>
+  <rect x="360" y="420" width="520" height="54" fill="none" stroke="#1d1a19" stroke-width="3"/>
+  <text x="378" y="456" font-family="'PingFang SC',sans-serif" font-size="24" font-weight="700" fill="#1d1a19">P0  Physics IA 初稿 1/4</text>
+  <rect x="360" y="488" width="520" height="54" fill="#ffe800" transform="translate(4 -3)" style="mix-blend-mode:multiply"/>
+  <rect x="360" y="488" width="520" height="54" fill="none" stroke="#1d1a19" stroke-width="3"/>
+  <text x="378" y="524" font-family="'PingFang SC',sans-serif" font-size="24" font-weight="700" fill="#1d1a19">P1  SAT 阅读套题 #7</text>
+  <rect x="360" y="556" width="520" height="40" fill="url(#kdots)" opacity=".7"/>
+  <circle cx="1030" cy="470" r="118" fill="#ffe800" style="mix-blend-mode:multiply"/>
+  <circle cx="1024" cy="476" r="118" fill="none" stroke="#1d1a19" stroke-width="4"/>
+  <circle cx="1024" cy="476" r="102" fill="none" stroke="#1d1a19" stroke-width="1.5" stroke-dasharray="4 5"/>
+  <g transform="translate(1024 440)" fill="none" stroke="#1d1a19" stroke-width="6" stroke-linecap="round"><circle cx="-12" cy="-8" r="17"/><path d="M-32 24 C -44 24, -44 4, -26 4 C -24 -10, 6 -12, 12 2 C 28 -2, 38 14, 28 24 Z" fill="#1d1a19"/></g>
+  <text x="1024" y="520" text-anchor="middle" font-family="'PingFang SC',sans-serif" font-size="30" font-weight="700" fill="#1d1a19">稳步推进</text>
+  <text x="1024" y="548" text-anchor="middle" font-family="Menlo, monospace" font-size="13" letter-spacing="3" fill="#1d1a19">今日画室天气</text>
+  <g transform="translate(64 330)"><rect width="34" height="14" fill="#ffe800"/><rect x="34" width="34" height="14" fill="#ff6c2f"/><rect x="68" width="34" height="14" fill="#00a95c"/><rect x="102" width="34" height="14" fill="#3255a4"/><rect x="136" width="34" height="14" fill="#765ba7"/><rect x="170" width="34" height="14" fill="#ff48b0"/><rect x="204" width="34" height="14" fill="#1d1a19"/></g>
+</svg>

@@ -1,0 +1,38 @@
+appId: app.classflow.desktop
+productName: ClassFlow
+copyright: ClassFlow
+electronVersion: 45.5.0
+directories:
+  app: desktop/app
+  output: release
+  buildResources: desktop/resources
+files:
+  - "**/*"
+  - "!**/node_modules/**"
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+win:
+  icon: desktop/app/icon.png
+  # Write the icon + file description into ClassFlow.exe (the taskbar uses the exe's icon), but don't
+  # code-sign (no certificate). Cross-building on a Mac needs Wine for this; there, use
+  # `signAndEditExecutable: false` instead and the exe keeps Electron's default icon.
+  signExecutable: false
+  # zip works when cross-building on a Mac; on Windows run `npm run desktop:win:installer` for the NSIS setup.exe
+  target:
+    - target: zip
+      arch: [x64]
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ClassFlow
+  artifactName: ClassFlow-Setup-${version}.${ext}
+portable:
+  artifactName: ClassFlow-Portable-${version}.${ext}
+artifactName: ClassFlow-${version}-${os}-${arch}.${ext}
+mac:
+  icon: desktop/app/icon.png
+  target: dmg

@@ -1,0 +1,54 @@
+{
+  "name": "classflow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ClassFlow — 学生智能日程规划手账（ManageBac + 校外课 + 微信一句话排程）",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c yellow,magenta \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "npm run build && tsx server/index.ts",
+    "serve": "tsx server/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:artifact": "node artifact/build.mjs --min && node artifact-riso/build.mjs --min",
+    "desktop:dev": "npm run build && node desktop/build.mjs && electron desktop/app",
+    "desktop:win": "npm run build && node desktop/build.mjs && electron-builder --config desktop/electron-builder.yml --win",
+    "desktop:mac": "npm run build && node desktop/build.mjs && electron-builder --config desktop/electron-builder.yml --mac",
+    "desktop:win:installer": "npm run build && node desktop/build.mjs && electron-builder --config desktop/electron-builder.yml --win nsis portable"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "ical-generator": "^11.1.4",
+    "node-ical": "^0.27.7",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/supertest": "^7.2.1",
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.0.7",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "ical.js": "^1.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "supertest": "^7.3.2",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

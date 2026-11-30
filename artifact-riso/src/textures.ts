@@ -1,0 +1,5 @@
+const svg = (s: string) => `url("data:image/svg+xml,${encodeURIComponent(s)}")`;
+// uneven ink lay-down: mostly solid, thinning patches and pinholes where the drum skipped
+const speckle = svg(`<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260'><filter id='s'><feTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' seed='3' stitchTiles='stitch' result='f'/><feTurbulence type='fractalNoise' baseFrequency='0.035' numOctaves='2' seed='8' stitchTiles='stitch' result='c'/><feComposite in='f' in2='c' operator='arithmetic' k1='0' k2='0.7' k3='0.55' k4='-0.12' result='m'/><feColorMatrix in='m' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.6 0 0 0 2.35'/></filter><rect width='100%' height='100%' filter='url(#s)'/></svg>`);
+const fiber = svg(`<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.3  0 0 0 0 0.27  0 0 0 0 0.22  0 0 0 0.6 -0.27'/></filter><rect width='100%' height='100%' filter='url(#g)'/></svg>`);
+export const TEXTURE_CSS = `:root{--speckle:${speckle};--fiber:${fiber};}`;

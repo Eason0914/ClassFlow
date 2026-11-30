@@ -1,0 +1,10 @@
+node_modules/
+dist-web/
+artifact/dist/
+artifact-riso/dist/
+data/
+.env
+.DS_Store
+
+desktop/app/
+release/
