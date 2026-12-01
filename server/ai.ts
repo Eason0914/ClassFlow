@@ -180,3 +180,182 @@ async function callOpenAI(base: string, apiKey: string, model: string, prompt: s
   const j: any = await res.json();
   return { intents: parseJson(j.choices?.[0]?.message?.content ?? ''), tokensIn: j.usage?.prompt_tokens ?? 0, tokensOut: j.usage?.completion_tokens ?? 0 };
 }
+
+// ---------------------------------------------------------------- Vision / PDF / Text Timetable Import
+export interface ParsedTimetableItem {
+  title: string;
+  subject: string;
+  weekday: number; // 0=Sun .. 6=Sat
+  start: string; // HH:MM
+  end: string; // HH:MM
+  location: string;
+  kind: 'school' | 'external';
+}
+
+function normHM(v: unknown): string | null {
+  const s = String(v ?? '').trim();
+  const m = /^(\d{1,2})[:：.](\d{2})(?:\s*(am|pm))?$/i.exec(s);
+  if (!m) return null;
+  let hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  const ap = m[3]?.toLowerCase();
+  if (ap === 'pm' && hh < 12) hh += 12;
+  if (ap === 'am' && hh === 12) hh = 0;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function normalizeParsedTimetable(raw: unknown): ParsedTimetableItem[] {
+  const list = Array.isArray(raw) ? raw : Array.isArray((raw as any)?.courses) ? (raw as any).courses : [];
+  const seen = new Set<string>();
+  const out: ParsedTimetableItem[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const title = String((item as any).title ?? (item as any).name ?? (item as any).course ?? '').trim();
+    const subject = String((item as any).subject ?? title).trim() || title;
+    const wdRaw = Number((item as any).weekday);
+    const weekday = wdRaw === 7 ? 0 : wdRaw;
+    const start = normHM((item as any).start ?? (item as any).startTime);
+    const end = normHM((item as any).end ?? (item as any).endTime);
+    const location = String((item as any).location ?? (item as any).room ?? '').trim();
+    const kind: 'school' | 'external' = (item as any).kind === 'external' ? 'external' : 'school';
+    if (!title || !Number.isInteger(weekday) || weekday < 0 || weekday > 6 || !start || !end || end <= start) continue;
+    const key = `${weekday}|${start}|${end}|${title.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ title, subject, weekday, start, end, location, kind });
+  }
+  const order = (w: number) => (w === 0 ? 7 : w);
+  out.sort((a, b) => order(a.weekday) - order(b.weekday) || a.start.localeCompare(b.start));
+  return out;
+}
+
+function parseJsonObject(text: string): any {
+  const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  const i = t.indexOf('{');
+  const j = t.lastIndexOf('}');
+  const a = t.indexOf('[');
+  const b = t.lastIndexOf(']');
+  if (i >= 0 && (a < 0 || i < a) && j > i) return JSON.parse(t.slice(i, j + 1));
+  if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
+  throw new Error('模型返回的不是有效 JSON');
+}
+
+export function visionModelFor(target: ResolvedAi): string {
+  const envVision = (process.env.OPENAI_VISION_MODEL || '').trim();
+  if (target.provider !== 'openai') return target.model;
+  const isDeepSeek = /deepseek\.com/i.test(target.baseUrl);
+  if (isDeepSeek && (target.usingSharedKey || target.model === 'deepseek-chat' || target.model === 'deepseek-reasoner')) {
+    return envVision || 'deepseek-flash';
+  }
+  if (target.usingSharedKey && envVision) return envVision;
+  return target.model;
+}
+
+const DATA_URL_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+export async function parseTimetableWithAi(
+  store: Store,
+  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string },
+): Promise<{ courses: ParsedTimetableItem[]; notes: string[]; model: string }> {
+  const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
+  const rawText = String(input.text ?? '').trim();
+  if (!images.length && !rawText) throw new Error('请上传课表截图/PDF 或粘贴课表文本');
+  if (images.length > 4) throw new Error('一次最多上传 4 张图片/页面');
+  for (const img of images) {
+    if (!DATA_URL_RE.test(img)) throw new Error('图片格式不支持，请使用 PNG / JPG / WebP');
+    if (img.length > 6_500_000) throw new Error('单张图片过大，请压缩后再试');
+  }
+
+  const cfg = store.config();
+  if (cfg.provider === 'none') throw new Error('AI 解析已关闭，请先在「设置 → AI 解析与额度」开启');
+  const target = resolveAiTarget(cfg);
+  if (!target.key) throw new Error('尚未配置 AI API Key，请先在服务器 .env 或「设置 → AI 解析与额度」中填入 Key');
+  const spent = store.monthUsage().costUsd;
+  if (spent >= target.effectiveBudgetUsd) {
+    throw new Error(`本月 AI 预算 $${target.effectiveBudgetUsd.toFixed(2)} 已用完（已用 $${spent.toFixed(2)}）`);
+  }
+
+  const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
+  const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
+  const prompt = [
+    `You extract a student's weekly school timetable (${curriculumLabel} curriculum) from the provided timetable image(s) and/or text.`,
+    `Return ONLY valid JSON: {"courses":[{"title":"...","subject":"...","weekday":1,"start":"08:00","end":"09:15","location":"","kind":"school"}],"notes":["optional brief warning in Chinese"]}.`,
+    `Rules:`,
+    `- weekday: 1=Monday(周一), 2=Tuesday(周二), 3=Wednesday(周三), 4=Thursday(周四), 5=Friday(周五), 6=Saturday(周六), 0=Sunday(周日).`,
+    `- Output ONE object per scheduled class slot. If a course meets Mon/Wed/Fri, output 3 separate objects.`,
+    `- Merge consecutive slots ONLY if they are explicitly one continuous double-period class; otherwise keep each period's exact start and end time.`,
+    `- Use 24-hour "HH:MM" format (e.g. "08:05", "14:30"). Infer AM/PM naturally from school hours.`,
+    `- Map "subject" to one of these existing subject names when clearly matching: [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT'}]; otherwise use a clean concise subject name (e.g. "AP Chemistry", "Homeroom", "PE").`,
+    `- Skip empty cells, Free Period, Lunch, Break, Recess, 午休, 课间, 自习空堂.`,
+    `- Set "kind" to "school" for regular school classes, or "external" only for clearly marked weekend/after-school tutoring (e.g. SAT prep).`,
+    `- Include classroom/room in "location" if shown (else "").`,
+    ...(rawText ? [`\nAdditional pasted timetable text:\n${rawText.slice(0, 20000)}`] : []),
+  ].join('\n');
+
+  const model = images.length ? visionModelFor(target) : target.model;
+  let contentText = '';
+  let tokensIn = 0;
+  let tokensOut = 0;
+
+  if (target.provider === 'gemini') {
+    const client = new GoogleGenAI({ apiKey: target.key });
+    const parts: any[] = [{ text: prompt }];
+    for (const img of images) {
+      const m = DATA_URL_RE.exec(img)!;
+      parts.push({ inlineData: { mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(), data: m[2].replace(/\s+/g, '') } });
+    }
+    const res = await client.models.generateContent({
+      model,
+      contents: [{ role: 'user', parts }],
+      config: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 4096 },
+    });
+    const u = res.usageMetadata ?? {};
+    contentText = res.text ?? '';
+    tokensIn = u.promptTokenCount ?? 0;
+    tokensOut = (u.candidatesTokenCount ?? 0) + ((u as any).thoughtsTokenCount ?? 0);
+  } else {
+    const msgContent: any = images.length
+      ? [{ type: 'text', text: prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
+      : prompt;
+    const call = async (withJsonFormat: boolean) => {
+      const body: Record<string, unknown> = {
+        model,
+        temperature: 0.1,
+        max_tokens: 4000,
+        messages: [{ role: 'user', content: msgContent }],
+      };
+      if (withJsonFormat) body.response_format = { type: 'json_object' };
+      return fetch(`${target.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60_000),
+      });
+    };
+    let res = await call(true);
+    if (res.status === 400) {
+      const errText = await res.text().catch(() => '');
+      if (/response_format|json_object/i.test(errText)) {
+        res = await call(false);
+      } else {
+        throw new Error(`视觉识别接口返回 HTTP 400：${errText.slice(0, 180) || '当前模型可能不支持图片输入'}`);
+      }
+    }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`视觉识别接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 140)}` : ''}`);
+    }
+    const j: any = await res.json();
+    contentText = String(j.choices?.[0]?.message?.content ?? '');
+    tokensIn = j.usage?.prompt_tokens ?? 0;
+    tokensOut = j.usage?.completion_tokens ?? 0;
+  }
+
+  store.addUsage(target.provider, model, tokensIn, tokensOut, costOf(cfg, model, tokensIn, tokensOut));
+  const parsed = parseJsonObject(contentText);
+  const courses = normalizeParsedTimetable(parsed);
+  const notes = Array.isArray(parsed?.notes) ? parsed.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5) : [];
+  if (!courses.length) throw new Error('没能从课表中识别出带时间段的课程，请换一张更清晰的课表截图或补充起止时间');
+  return { courses, notes, model };
+}

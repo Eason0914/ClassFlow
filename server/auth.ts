@@ -258,7 +258,7 @@ export class UserWorkspacePool {
     if (existing) return existing;
     const dbPath = this.dataDir === ':memory:' ? ':memory:' : path.join(this.dataDir, 'users', `${userId}.db`);
     const store = new Store(dbPath, this.opts.defaultConfig);
-    const svc = new NotebookService(store, this.opts.clock);
+    const svc = new NotebookService(store, this.opts.clock, { seedDemo: false });
     svc.data();
     const ws = { store, svc };
     this.pool.set(userId, ws);

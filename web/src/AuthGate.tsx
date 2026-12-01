@@ -145,7 +145,7 @@ export function AuthGate() {
               CLASSFLOW
             </span>
           </div>
-          <div className="kicker">IB × SAT 学生周报 · 云端独立空间</div>
+          <div className="kicker">AP × SAT 学生周报 · 云端独立空间</div>
           <div className="colorbar" aria-hidden="true" style={{ width: '100%', height: 10 }}>
             {['var(--yellow)', 'var(--orange)', 'var(--green)', 'var(--blue)', 'var(--violet)', 'var(--pink)', 'var(--k)'].map((c) => (
               <i key={c} style={{ background: c }} />

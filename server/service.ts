@@ -1,6 +1,6 @@
 // Server-side notebook service: the same ops + chat engine as the artifact, applied to SQLite,
 // serialised so the WeChat webhook and the web page never overwrite each other.
-import type { AppData, Subscription } from '../artifact/src/model.ts';
+import { cloudInitialData, type AppData, type Subscription } from '../artifact/src/model.ts';
 import { buildDemo, demoProvider } from '../artifact/src/demo.ts';
 import { handleMessage, replan, type ChatOutcome } from '../artifact/src/engine.ts';
 import { applyOp, resyncDemoSubs, windowOf, type Op, type OpEnv, type ParseFn } from '../artifact/src/ops.ts';
@@ -13,7 +13,14 @@ export const nodeParse: ParseFn = (text, sub, subjects, from, to) => parseIcs(te
 
 export class NotebookService {
   private chain: Promise<unknown> = Promise.resolve();
-  constructor(public store: Store, private clock: () => Date = () => new Date()) {}
+  private seedDemo: boolean;
+  constructor(
+    public store: Store,
+    private clock: () => Date = () => new Date(),
+    opts: { seedDemo?: boolean } = {},
+  ) {
+    this.seedDemo = opts.seedDemo !== false;
+  }
 
   /** Run mutations one at a time. */
   private serial<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -26,11 +33,11 @@ export class NotebookService {
     return { now, parse: nodeParse, demo: (n) => buildDemo(n, nodeParse), demoText: demoProvider };
   }
 
-  /** Current notebook, created from demo data on first run, re-planned for the current time. */
+  /** Current notebook, initialized on first run (clean AP slate in cloud mode, demo in local/desktop mode). */
   data(): AppData {
     let d = this.store.loadData();
     if (!d) {
-      d = buildDemo(this.clock(), nodeParse);
+      d = this.seedDemo ? buildDemo(this.clock(), nodeParse) : cloudInitialData(this.clock());
       this.store.saveData(d);
     }
     return d;

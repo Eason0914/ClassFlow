@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createCloudApp } from '../server/app.ts';
 import { AuthStore, backupCloudData, RateLimiter, UserWorkspacePool } from '../server/auth.ts';
-import { resolveAiTarget } from '../server/ai.ts';
+import { normalizeParsedTimetable, resolveAiTarget, visionModelFor } from '../server/ai.ts';
 import { cloudDefaultConfig, Store } from '../server/store.ts';
 import { isValidSubscriptionUrl } from '../server/ics.ts';
+import { inferScale, scaleMax } from '../server/subjects.ts';
 import { MON } from './helpers.ts';
 
 function setupCloud(opts: { inviteCode?: string; maxUsers?: number; maxHits?: number } = {}) {
@@ -179,5 +180,64 @@ describe('cloud multi-user auth, isolation & security', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('starts cloud users with clean AP workspace (no IB demo clutter), supports wipeTasks & AI timetable import', async () => {
+    const { app } = setupCloud();
+    const agent = request.agent(app);
+    await agent.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'APStudent', password: 'password123' }).expect(201);
+
+    // Brand new cloud user starts clean with AP curriculum and zero demo tasks
+    const st0 = (await agent.get('/api/state').expect(200)).body;
+    expect(st0.data.demo).toBe(false);
+    expect(st0.data.tasks).toHaveLength(0);
+    expect(st0.data.courses).toHaveLength(0);
+    expect(st0.data.settings.curriculum).toBe('ap');
+    expect(st0.data.settings.subjects.some((s: any) => s.name === 'AP Calculus BC')).toBe(true);
+
+    // Importing timetable replaces school courses, auto-adds custom AP subjects, and keeps school classes non-external (blue)
+    const imp = await agent
+      .post('/api/op')
+      .send({
+        t: 'importTimetable',
+        replaceSchool: true,
+        courses: [
+          { title: 'AP Calculus BC', subject: 'AP Calculus BC', weekday: 1, start: '08:00', end: '09:15', location: 'Room 201', kind: 'school' },
+          { title: 'AP Art History', subject: 'AP Art History', weekday: 3, start: '10:00', end: '11:15', location: 'Art 102', kind: 'school' },
+        ],
+      })
+      .expect(200);
+    expect(imp.body.data.courses).toHaveLength(2);
+    expect(imp.body.data.courses[0].kind).toBe('school');
+    expect(imp.body.data.settings.subjects.some((s: any) => s.name === 'AP Art History')).toBe(true);
+
+    // Add task + grade, then wipeTasks clears only tasks (keeps imported timetable)
+    await agent.post('/api/chat').send({ text: '今晚写 AP 微积分作业 1 小时' }).expect(200);
+    await agent.post('/api/op').send({ t: 'addGrade', subject: 'AP Calculus BC', score: 5, max: 5, note: 'AP 模考' }).expect(200);
+    const wipedTasks = (await agent.post('/api/op').send({ t: 'wipeTasks' }).expect(200)).body;
+    expect(wipedTasks.data.tasks).toHaveLength(0);
+    expect(wipedTasks.data.blocks).toHaveLength(0);
+    expect(wipedTasks.data.courses).toHaveLength(2);
+    expect(wipedTasks.data.grades).toHaveLength(1);
+    expect(wipedTasks.data.grades[0].scale).toBe('ap');
+
+    // DeepSeek vision routing & timetable normalization
+    process.env.CLASSFLOW_MULTIUSER = '1';
+    process.env.OPENAI_API_KEY = 'sk-test';
+    process.env.OPENAI_BASE_URL = 'https://api.deepseek.com/v1';
+    process.env.OPENAI_MODEL = 'deepseek-chat';
+    const resolved = resolveAiTarget(cloudDefaultConfig());
+    expect(visionModelFor(resolved)).toBe('deepseek-flash');
+
+    const norm = normalizeParsedTimetable({
+      courses: [
+        { title: 'AP Physics C', subject: 'AP Physics C', weekday: 2, start: '8:05', end: '9:20', location: 'Lab 3' },
+        { title: 'AP Physics C', subject: 'AP Physics C', weekday: 2, start: '08:05', end: '09:20', location: 'Lab 3' }, // dup
+        { title: 'Bad Row', weekday: 1, start: '10:00', end: '09:00' }, // invalid
+      ],
+    });
+    expect(norm).toEqual([{ title: 'AP Physics C', subject: 'AP Physics C', weekday: 2, start: '08:05', end: '09:20', location: 'Lab 3', kind: 'school' }]);
+    expect(inferScale(5, 5)).toBe('ap');
+    expect(scaleMax('ap')).toBe(5);
   });
 });

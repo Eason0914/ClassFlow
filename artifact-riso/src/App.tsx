@@ -7,13 +7,20 @@ import type { Backend, ServerInfo } from './backend.ts';
 import { DoodleLayer } from '../../artifact/src/components/Doodle.tsx';
 import { BlockModal, elapsedMin, EventModal, FocusCard, MoodModal, Toast, type FocusState } from '../../artifact/src/components/Modals.tsx';
 import { SettingsModal, type AuthControls, type ServerControls, type SettingsActions } from '../../artifact/src/components/Settings.tsx';
+import { TimetableImportModal } from '../../artifact/src/components/TimetableImportModal.tsx';
 import { pageTurn, setSound, stamp, tick } from '../../artifact/src/lib/sfx.ts';
 import { DayPoster, isoWeek, SidePanel, WeekStrip } from './schedule.tsx';
 import { GradeTiles, TimeReport } from './grades.tsx';
 import { Letters } from './letters.tsx';
 
 type Section = 'schedule' | 'grades';
-type Modal = { kind: 'block'; id: string } | { kind: 'event'; ev: CalEvent } | { kind: 'settings' } | { kind: 'mood'; minutes: number; taskId: string } | null;
+type Modal =
+  | { kind: 'block'; id: string }
+  | { kind: 'event'; ev: CalEvent }
+  | { kind: 'settings' }
+  | { kind: 'importTimetable' }
+  | { kind: 'mood'; minutes: number; taskId: string }
+  | null;
 const MARKERS = [
   { name: '荧光粉', c: '#ff48b0' },
   { name: '钴蓝', c: '#3255a4' },
@@ -244,6 +251,10 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
       Object.keys(doodles).forEach((k) => backend.saveDoodle(k, []));
       setModal(null);
     },
+    wipeTasks: () => void run({ t: 'wipeTasks' }),
+    wipeSchoolClasses: () => void run({ t: 'wipeSchoolClasses' }),
+    setCurriculum: (curriculum) => void run({ t: 'setCurriculum', curriculum }),
+    openTimetableImport: backend.server ? () => setModal({ kind: 'importTimetable' }) : undefined,
   };
   const serverControls: ServerControls | undefined =
     backend.server && serverInfo
@@ -312,11 +323,35 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
   const aiLabel = data.settings.ai.mode === 'rules' ? '本地规则解析' : aiAvailable ? `${aiName} 解析 · 规则兜底` : aiAvailable === false ? `本地规则（${backend.mode === 'server' ? '未配置 API Key' : 'Claude 不可用'}）` : '检查 AI…';
   const wideLetters = vw >= 1240;
   const desktop = !!serverInfo?.desktop;
-  const letters = (drawer: boolean) => <Letters messages={data.messages} busy={busy} aiLabel={aiLabel} onSend={(t) => void sendChat(t)} drawer={drawer} onClose={() => setLettersOpen(false)} desktop={desktop} />;
+  const wechatEnabled = serverInfo?.wechatEnabled;
+  const curriculum = data.settings.curriculum ?? (serverInfo?.cloud ? 'ap' : 'ib');
+  const isAp = curriculum === 'ap';
+  const letters = (drawer: boolean) => (
+    <Letters
+      messages={data.messages}
+      busy={busy}
+      aiLabel={aiLabel}
+      onSend={(t) => void sendChat(t)}
+      drawer={drawer}
+      onClose={() => setLettersOpen(false)}
+      desktop={desktop}
+      wechatEnabled={wechatEnabled}
+      curriculum={curriculum}
+    />
+  );
 
   const modalEl = (() => {
     if (!modal) return null;
     if (modal.kind === 'settings') return <SettingsModal data={data} persistMode={persistMode} aiAvailable={aiAvailable} onClose={() => setModal(null)} act={act} server={serverControls} />;
+    if (modal.kind === 'importTimetable')
+      return backend.server ? (
+        <TimetableImportModal
+          subjects={data.settings.subjects.map((s) => s.name)}
+          parseTimetable={(input) => backend.server!.parseTimetable(input)}
+          onImport={async (replaceSchool, courses) => run({ t: 'importTimetable', replaceSchool, courses })}
+          onClose={() => setModal(null)}
+        />
+      ) : null;
     if (modal.kind === 'event')
       return (
         <EventModal
@@ -324,7 +359,8 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
           data={data}
           onClose={() => setModal(null)}
           onDelete={() => {
-            void run({ t: 'deleteEvent', eventId: modal.ev.id });
+            if (modal.ev.source.startsWith('course:')) void run({ t: 'removeCourse', id: modal.ev.source.slice('course:'.length) });
+            else void run({ t: 'deleteEvent', eventId: modal.ev.id });
             setModal(null);
           }}
         />
@@ -395,8 +431,8 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
             </span>
           </div>
           <div className="mast-mid">
-            <div className="kicker">IB × SAT 学生周报 · 孔版印刷 · VOL.{isoWeek(weekStart)}</div>
-            <div className="mast-title">把 ManageBac、SAT 课和一句话待办印成一张周报</div>
+            <div className="kicker">{isAp ? 'AP × SAT' : 'IB × SAT'} 学生周报 · 孔版印刷 · VOL.{isoWeek(weekStart)}</div>
+            <div className="mast-title">{isAp ? '把 AP 课表、作业 DDL、校外课和一句话待办印成一张周报' : '把 ManageBac、SAT 课和一句话待办印成一张周报'}</div>
             <div className="colorbar" aria-hidden="true">
               {['var(--yellow)', 'var(--orange)', 'var(--green)', 'var(--blue)', 'var(--violet)', 'var(--pink)', 'var(--k)'].map((c) => (
                 <i key={c} style={{ background: c }} />
@@ -405,7 +441,20 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
           </div>
           <div>
             <div className="issue">
-              {data.demo && <span className="demo-flag">演示数据</span>}
+              {data.demo && (
+                <>
+                  <span className="demo-flag">演示数据</span>
+                  <button
+                    className="tool"
+                    style={{ padding: '1px 7px', fontSize: 11, marginRight: 8 }}
+                    onClick={() => {
+                      if (window.confirm('一键清空所有演示任务、演示课表、DDL 和演示成绩？')) void act.wipe();
+                    }}
+                  >
+                    一键清空演示
+                  </button>
+                </>
+              )}
               {now.getFullYear()} · 第 {isoWeek(now)} 周 · {auth ? `${auth.username} · 云端独立空间` : persistMode === 'server' ? '本机服务器 · SQLite' : persistMode === 'db' ? '已存到你的私人空间' : persistMode === 'local' ? '已存在本浏览器' : '未保存'}
             </div>
             <div className="mast-tools" style={{ marginTop: 8 }}>
@@ -420,9 +469,16 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
                   清空涂鸦
                 </button>
               )}
-              <button className="tool" onClick={act.resyncDemo} disabled={!data.subscriptions.some((s) => s.url.startsWith('demo://'))}>
-                同步课表
-              </button>
+              {backend.server && (
+                <button className="tool" onClick={() => setModal({ kind: 'importTimetable' })}>
+                  导入课表
+                </button>
+              )}
+              {data.subscriptions.some((s) => s.url.startsWith('demo://')) && (
+                <button className="tool" onClick={act.resyncDemo}>
+                  同步课表
+                </button>
+              )}
               <button className="tool" onClick={() => setModal({ kind: 'settings' })}>
                 设置
               </button>
@@ -505,8 +561,8 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
       </div>
       {!wideLetters && lettersOpen && letters(true)}
       {!wideLetters && !lettersOpen && (
-        <button className="fab" onClick={() => setLettersOpen(true)} aria-label={desktop ? '打开对话框' : '打开投稿箱'}>
-          {desktop ? '对话' : '投稿'}
+        <button className="fab" onClick={() => setLettersOpen(true)} aria-label={desktop || wechatEnabled === false ? '打开对话框' : '打开投稿箱'}>
+          {desktop || wechatEnabled === false ? '对话' : '投稿'}
         </button>
       )}
       {modalEl}

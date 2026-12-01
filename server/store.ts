@@ -53,6 +53,7 @@ export function defaultConfig(): ServerConfig {
       'gemini-3.5-flash-lite': { in: 0.1, out: 0.4 },
       'gpt-4.1-mini': { in: 0.4, out: 1.6 },
       'deepseek-chat': { in: 0.28, out: 0.42 },
+      'deepseek-flash': { in: 0.14, out: 0.28 },
       'deepseek-reasoner': { in: 0.55, out: 2.19 },
     },
     exportToken: crypto.randomBytes(18).toString('base64url'),

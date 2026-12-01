@@ -495,7 +495,7 @@ export function answerQuery(d: AppData, scope: 'today' | 'tomorrow' | 'urgent' |
 }
 
 // ---------------------------------------------------------------- AI prompt
-export const AI_INSTRUCTIONS = `You parse ONE chat message from an IB + SAT student into scheduling intents for the ClassFlow planner.
+export const AI_INSTRUCTIONS = `You parse ONE chat message from an AP/IB + SAT student into scheduling intents for the ClassFlow planner.
 Return ONLY JSON: {"intents":[...]} — one item per thing the message asks. Never invent block times; the planner schedules.
 Intent shapes:
 - {"type":"add_task","title":"short title in the user's language","subject":"one of the subject names or null","estimateMin":number|null,"deadline":"YYYY-MM-DDTHH:MM local or null","load":"high|medium|low","splittable":bool,"tonight":bool}
@@ -503,7 +503,7 @@ Intent shapes:
 - {"type":"postpone","target":"task id | keywords | \\"first\\" | \\"all_today\\"","until":"YYYY-MM-DD or YYYY-MM-DDTHH:MM or null (=tomorrow)"}
 - {"type":"add_course","title":"...","subject":"...","recurring":bool,"weekday":0-6|null (0=Sun),"date":"YYYY-MM-DD"|null,"start":"HH:MM","end":"HH:MM","location":string|null}
 - {"type":"query","scope":"today|tomorrow|urgent|week"}
-- {"type":"grade","subject":"subject name","score":number,"max":number|null (7 for IB, 1600 for SAT, else the denominator),"note":"测验/模考/考试 or null"}
+- {"type":"grade","subject":"subject name","score":number,"max":number|null (5 for AP exam, 7 for IB, 1600 for SAT, 100 for school quiz/test unless stated),"note":"测验/模考/考试 or null"}
 - {"type":"add_exam","title":"short name, e.g. 物理月考","subject":"one of the subject names or null","date":"YYYY-MM-DD","start":"HH:MM or null","end":"HH:MM or null"} — a test/exam/月考/quiz happening at a time (one item per subject). Use "school periods" for P1/P2…; with only a weekday, start=null (the planner uses that subject's class that day); with a weekday and no date, the nearest upcoming one.
 - {"type":"chat","reply":"one short sentence in the user's language saying what you could not do, or null"} for anything else.
 Rules: deadline only when the user states one ("周五前", "明晚8点前"); "今晚" sets tonight=true and deadline today at the sleep time. "最靠前的任务" → target "first". Grade reports never change targets. Use 24h times.`;

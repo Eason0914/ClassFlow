@@ -1,4 +1,4 @@
-import type { Grade, Scale, SubjectDef, Target, TimeLog, WeakSubject } from '../shared/types.ts';
+import type { Curriculum, Grade, Scale, SubjectDef, Target, TimeLog, WeakSubject } from '../shared/types.ts';
 
 export const DEFAULT_SUBJECTS: SubjectDef[] = [
   { name: 'Math AA HL', aliases: ['数学', 'math', 'maths', 'aa', '微积分', 'calculus'], scale: 'ib', kind: 'school' },
@@ -9,6 +9,51 @@ export const DEFAULT_SUBJECTS: SubjectDef[] = [
   { name: 'TOK', aliases: ['tok', '知识论', 'theory of knowledge'], scale: 'ib', kind: 'school' },
   { name: 'SAT', aliases: ['sat', '单词', 'vocab', 'vocabulary', '阅读套题', '模考', 'digital sat'], scale: 'sat', kind: 'external' },
 ];
+
+export const AP_SUBJECTS: SubjectDef[] = [
+  { name: 'AP Calculus BC', aliases: ['微积分', '微积分bc', 'calc bc', 'calculus bc', 'calculus', 'calc', '数学', 'math'], scale: 'percent', kind: 'school' },
+  { name: 'AP Calculus AB', aliases: ['微积分ab', 'calc ab', 'calculus ab'], scale: 'percent', kind: 'school' },
+  { name: 'AP Physics C', aliases: ['物理', '物理c', 'physics c', 'physics', 'phys', '力学', '电磁学'], scale: 'percent', kind: 'school' },
+  { name: 'AP Physics 1', aliases: ['物理1', 'physics 1', 'phys 1'], scale: 'percent', kind: 'school' },
+  { name: 'AP Chemistry', aliases: ['化学', 'chem', 'chemistry', 'ap chem'], scale: 'percent', kind: 'school' },
+  { name: 'AP Biology', aliases: ['生物', 'bio', 'biology', 'ap bio'], scale: 'percent', kind: 'school' },
+  { name: 'AP CSA', aliases: ['csa', 'ap cs', '计算机', 'computer science', 'java', 'cs'], scale: 'percent', kind: 'school' },
+  { name: 'AP Microeconomics', aliases: ['微观经济', '微观', 'micro', 'microecon', '经济', 'econ', 'economics'], scale: 'percent', kind: 'school' },
+  { name: 'AP Macroeconomics', aliases: ['宏观经济', '宏观', 'macro', 'macroecon'], scale: 'percent', kind: 'school' },
+  { name: 'AP Statistics', aliases: ['统计', '统计学', 'stats', 'statistics', 'ap stat'], scale: 'percent', kind: 'school' },
+  { name: 'AP Psychology', aliases: ['心理', '心理学', 'psych', 'psychology'], scale: 'percent', kind: 'school' },
+  { name: 'AP US History', aliases: ['美史', '美国史', 'apush', 'us history', '历史', 'history'], scale: 'percent', kind: 'school' },
+  { name: 'AP World History', aliases: ['世界史', 'whap', 'world history'], scale: 'percent', kind: 'school' },
+  { name: 'AP English Lang', aliases: ['英语', '英文', 'english', 'ap lang', 'lang', '英文写作'], scale: 'percent', kind: 'school' },
+  { name: 'AP English Lit', aliases: ['ap lit', 'lit', '英文文学'], scale: 'percent', kind: 'school' },
+  { name: 'AP Chinese', aliases: ['中文', '语文', 'chinese', '汉语'], scale: 'percent', kind: 'school' },
+  { name: 'SAT', aliases: ['sat', '单词', 'vocab', 'vocabulary', '阅读套题', '模考', 'digital sat'], scale: 'sat', kind: 'external' },
+  { name: 'TOEFL', aliases: ['托福', 'toefl', '听力', '口语'], scale: 'percent', kind: 'external' },
+];
+
+export function subjectsForCurriculum(curriculum: Curriculum = 'ap'): SubjectDef[] {
+  return (curriculum === 'ib' ? DEFAULT_SUBJECTS : AP_SUBJECTS).map((s) => ({ ...s, aliases: [...s.aliases] }));
+}
+
+export function ensureSubjectsForNames(existing: SubjectDef[], names: string[], curriculum: Curriculum = 'ap'): SubjectDef[] {
+  const out = existing.map((s) => ({ ...s, aliases: [...s.aliases] }));
+  for (const raw of names) {
+    const name = raw.trim();
+    if (!name) continue;
+    if (out.some((s) => s.name.toLowerCase() === name.toLowerCase())) continue;
+    const preset = AP_SUBJECTS.find((s) => s.name.toLowerCase() === name.toLowerCase()) ?? DEFAULT_SUBJECTS.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (preset) {
+      out.push({ ...preset, aliases: [...preset.aliases] });
+      continue;
+    }
+    const isSat = /\bsat\b/i.test(name);
+    const scale: Scale = isSat ? 'sat' : curriculum === 'ib' ? 'ib' : 'percent';
+    const shortAlias = name.replace(/^AP\s+/i, '').trim().toLowerCase();
+    const aliases = [...new Set([name.toLowerCase(), ...(shortAlias && shortAlias !== name.toLowerCase() ? [shortAlias] : [])])];
+    out.push({ name, aliases, scale, kind: isSat ? 'external' : 'school' });
+  }
+  return out;
+}
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ');
 
@@ -33,20 +78,22 @@ export function subjectDef(name: string | null, subjects: SubjectDef[]): Subject
 }
 
 export function scaleMax(scale: Scale): number {
-  return scale === 'ib' ? 7 : scale === 'sat' ? 1600 : 100;
+  return scale === 'ap' ? 5 : scale === 'ib' ? 7 : scale === 'sat' ? 1600 : 100;
 }
 
 export function inferScale(score: number, max: number | null | undefined, subj?: SubjectDef): Scale {
+  if (max === 5) return 'ap';
   if (max === 7) return 'ib';
   if (max === 1600) return 'sat';
-  if (max && max !== 7 && max !== 1600) return 'percent';
+  if (max && max !== 5 && max !== 7 && max !== 1600) return 'percent';
   if (subj?.scale === 'sat' || score > 100) return 'sat';
+  if (score <= 5 && subj?.scale === 'ap') return 'ap';
   if (score <= 7 && subj?.scale !== 'percent') return 'ib';
   return 'percent';
 }
 
 export function defaultTarget(scale: Scale): number {
-  return scale === 'ib' ? 6 : scale === 'sat' ? 1500 : 85;
+  return scale === 'ap' ? 5 : scale === 'ib' ? 6 : scale === 'sat' ? 1500 : 90;
 }
 
 /** Normalised 0..1 score; percent-type grades with arbitrary max (e.g. 18/25) are rescaled. */
@@ -103,6 +150,7 @@ export function calibration(logs: TimeLog[]): Record<string, number> {
 
 export function fmtScore(score: number, max: number): string {
   if (max === 1600) return String(score);
+  if (max === 5) return `${score}/5`;
   if (max === 7) return `${score}/7`;
   if (max === 100) return `${score}`;
   return `${score}/${max}`;

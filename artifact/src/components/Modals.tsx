@@ -167,12 +167,13 @@ export function EventModal({ ev, data, onClose, onDelete }: { ev: CalEvent; data
   const s = new Date(ev.start);
   const isDdl = ev.kind === 'deadline';
   const linked = isDdl ? data.tasks.filter((t) => t.status === 'pending' && t.deadlineNote.includes(ev.title)) : [];
-  const src = ev.source.startsWith('course:') ? '校外课（每周固定）' : ev.source === 'manual' ? (isDdl ? '聊天 / 手动记录' : '临时加课（聊天 / 手动）') : data.subscriptions.find((x) => x.id === ev.source)?.name ?? ev.source;
+  const isCourse = ev.source.startsWith('course:');
+  const src = isCourse ? (ev.external ? '校外课（每周固定）' : '校内周课表（每周固定）') : ev.source === 'manual' ? (isDdl ? '聊天 / 手动记录' : '临时加课（聊天 / 手动）') : data.subscriptions.find((x) => x.id === ev.source)?.name ?? ev.source;
   return (
     <Card title={ev.title} onClose={onClose}>
       <dl className="kv">
         <dt>类型</dt>
-        <dd>{isDdl ? `${ev.source === 'manual' ? '自己记的' : 'ManageBac'} ${ev.ddlType === 'exam' ? '考试' : '作业'} DDL · 里程碑（不占用时间）` : ev.external ? '校外课 · 不可占用' : 'ManageBac 校内课 · 不可占用'}</dd>
+        <dd>{isDdl ? `${ev.source === 'manual' ? '自己记的' : '日历订阅'} ${ev.ddlType === 'exam' ? '考试' : '作业'} DDL · 里程碑（不占用时间）` : ev.external ? '校外课 · 不可占用' : '校内课 · 不可占用'}</dd>
         <dt>时间</dt>
         <dd>{isDdl ? `${fmtNice(dueTime(ev), now)} 截止${ev.allDay ? '（全天，按当天 08:00 前处理）' : ''}` : `${fmtNice(s, now)}–${fmtHM(new Date(ev.end))}`}</dd>
         {ev.location && (
@@ -208,10 +209,10 @@ export function EventModal({ ev, data, onClose, onDelete }: { ev: CalEvent; data
           )}
         </section>
       )}
-      {ev.source === 'manual' && onDelete && (
+      {onDelete && (
         <div className="actions">
           <button className="btn-ink red" onClick={onDelete}>
-            删除这节临时课
+            {isCourse ? '删除这门每周固定课' : isDdl ? '删除这条 DDL' : '删除这节课'}
           </button>
         </div>
       )}

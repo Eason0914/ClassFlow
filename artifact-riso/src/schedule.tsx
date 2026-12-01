@@ -338,7 +338,7 @@ export function WeekStrip({ weekStart, data, now, selected, onSelect, onPrev, on
 
 export function Legend() {
   const items: [string, string, 1 | undefined][] = [
-    ['ManageBac 课', INK.school, undefined],
+    ['校内课', INK.school, undefined],
     ['SAT / 校外课', INK.external, undefined],
     ['有考试的课', INK.exam, undefined],
     ['P0 紧急', INK.P0, undefined],
@@ -408,7 +408,7 @@ export function SidePanel({ data, now, onBlock, onEvent, focusCard }: { data: Ap
       <section>
         <div className="panel-h">
           <h3>截止雷达</h3>
-          <small>8 天内 · ManageBac</small>
+          <small>8 天内 · 作业 / 考试</small>
         </div>
         <ul className="radar">
           {radar.map((e) => (

@@ -1,5 +1,5 @@
-import type { Block, CalEvent, ChatMessage, ExternalCourse, Grade, Mood, Settings, Subscription, Target, Task, TimeLog } from '../../shared/types.ts';
-import { DEFAULT_SUBJECTS } from '../../server/subjects.ts';
+import type { Block, CalEvent, ChatMessage, Curriculum, ExternalCourse, Grade, Mood, Settings, Subscription, Target, Task, TimeLog } from '../../shared/types.ts';
+import { AP_SUBJECTS, DEFAULT_SUBJECTS } from '../../server/subjects.ts';
 
 export type { Block, CalEvent, ChatMessage, ExternalCourse, Grade, Mood, Subscription, Target, Task, TimeLog };
 
@@ -64,11 +64,14 @@ export function monthKey(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-export function emptyData(): AppData {
+export function emptyData(curriculum: Curriculum = 'ib'): AppData {
+  const settings = defaultSettings();
+  settings.curriculum = curriculum;
+  settings.subjects = (curriculum === 'ap' ? AP_SUBJECTS : DEFAULT_SUBJECTS).map((s) => ({ ...s, aliases: [...s.aliases] }));
   return {
     version: 1,
     demo: false,
-    settings: defaultSettings(),
+    settings,
     subscriptions: [],
     events: [],
     courses: [],
@@ -80,4 +83,18 @@ export function emptyData(): AppData {
     messages: [],
     usage: { month: monthKey(), calls: 0, tokensIn: 0, tokensOut: 0 },
   };
+}
+
+export function cloudInitialData(now = new Date()): AppData {
+  const d = emptyData('ap');
+  d.messages.push({
+    id: 'm_welcome',
+    role: 'assistant',
+    text: '欢迎来到 ClassFlow（AP × SAT 云端版）！\n点顶部「导入课表」可直接发课表截图 / PDF 自动识别并一键导入；也可以直接在这里说一句要做的作业、考试或校外课，系统会自动排进空闲时间。',
+    channel: 'app',
+    sender: null,
+    ts: now.toISOString(),
+    parser: null,
+  });
+  return d;
 }

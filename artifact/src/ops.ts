@@ -3,10 +3,20 @@
 import type { AppData, CalEvent, ExternalCourse, Mood, Subscription, Target } from './model.ts';
 import { emptyData } from './model.ts';
 import { clone, completeTask, logPartial, replan } from './engine.ts';
-import { defaultTarget } from '../../server/subjects.ts';
+import { defaultTarget, ensureSubjectsForNames, subjectsForCurriculum } from '../../server/subjects.ts';
 import { addDays, startOfDay, uid } from '../../server/time.ts';
 import type { AppSettings } from './model.ts';
-import type { SubjectDef } from '../../shared/types.ts';
+import type { Curriculum, SubjectDef } from '../../shared/types.ts';
+
+export interface ImportedCourseItem {
+  title: string;
+  subject: string;
+  weekday: number;
+  start: string;
+  end: string;
+  location: string;
+  kind: 'school' | 'external';
+}
 
 export type Op =
   | { t: 'complete'; taskId: string; actualMin?: number | null; mood?: Mood | null; source?: 'timer' | 'manual' }
@@ -17,6 +27,10 @@ export type Op =
   | { t: 'deleteEvent'; eventId: string }
   | { t: 'addCourse'; course: ExternalCourse }
   | { t: 'removeCourse'; id: string }
+  | { t: 'importTimetable'; replaceSchool: boolean; courses: ImportedCourseItem[] }
+  | { t: 'wipeSchoolClasses' }
+  | { t: 'wipeTasks' }
+  | { t: 'setCurriculum'; curriculum: Curriculum }
   | { t: 'settings'; settings: AppSettings }
   | { t: 'sound'; on: boolean }
   | { t: 'target'; target: Target }
@@ -102,6 +116,54 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
     case 'removeCourse':
       d.courses = d.courses.filter((c) => c.id !== op.id);
       return { data: re(d) };
+    case 'importTimetable': {
+      const valid = op.courses.filter((c) => c.title.trim() && c.weekday >= 0 && c.weekday <= 6 && /^\d{2}:\d{2}$/.test(c.start) && /^\d{2}:\d{2}$/.test(c.end) && c.end > c.start);
+      if (!valid.length) return { data: cur, error: '没有可导入的有效课程' };
+      if (op.replaceSchool) {
+        d.courses = d.courses.filter((c) => c.kind !== 'school');
+        const removedSubIds = new Set(d.subscriptions.filter((s) => s.kind === 'timetable' || s.url.startsWith('demo://')).map((s) => s.id));
+        d.subscriptions = d.subscriptions.filter((s) => !removedSubIds.has(s.id));
+        d.events = d.events.filter((e) => !(removedSubIds.has(e.source) || (e.kind === 'class' && !e.external)));
+      }
+      const curriculum = d.settings.curriculum ?? 'ap';
+      d.settings.subjects = ensureSubjectsForNames(
+        d.settings.subjects,
+        valid.map((c) => c.subject || c.title),
+        curriculum,
+      );
+      for (const item of valid) {
+        d.courses.push({
+          id: uid('c_'),
+          title: item.title.trim(),
+          subject: (item.subject || item.title).trim(),
+          weekday: item.weekday,
+          start: item.start,
+          end: item.end,
+          location: (item.location || '').trim(),
+          kind: item.kind === 'external' ? 'external' : 'school',
+          createdVia: 'import',
+        });
+      }
+      d.demo = false;
+      return { data: re(d), message: `已导入 ${valid.length} 节每周课程，日程已重新排程` };
+    }
+    case 'wipeSchoolClasses': {
+      d.courses = d.courses.filter((c) => c.kind !== 'school');
+      const removedSubIds = new Set(d.subscriptions.filter((s) => s.kind === 'timetable' || s.url.startsWith('demo://')).map((s) => s.id));
+      d.subscriptions = d.subscriptions.filter((s) => !removedSubIds.has(s.id));
+      d.events = d.events.filter((e) => !(removedSubIds.has(e.source) || (e.kind === 'class' && !e.external)));
+      return { data: re(d), message: '已清空全部校内课表' };
+    }
+    case 'wipeTasks': {
+      d.tasks = [];
+      d.blocks = [];
+      return { data: re(d), message: '已清空全部任务（含已完成和待办）' };
+    }
+    case 'setCurriculum': {
+      d.settings.curriculum = op.curriculum;
+      d.settings.subjects = subjectsForCurriculum(op.curriculum);
+      return { data: re(d), message: `已切换为 ${op.curriculum.toUpperCase()} × SAT 课程体系` };
+    }
     case 'settings':
       d.settings = op.settings;
       return { data: re(d) };
@@ -112,7 +174,7 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
       d.targets = d.targets.filter((x) => x.subject !== op.target.subject).concat(op.target);
       return { data: re(d), message: `${op.target.subject} 目标分改为 ${op.target.target}` };
     case 'addGrade': {
-      const scale = op.max === 7 ? 'ib' : op.max === 1600 ? 'sat' : 'percent';
+      const scale = op.max === 5 ? 'ap' : op.max === 7 ? 'ib' : op.max === 1600 ? 'sat' : 'percent';
       d.grades.push({ id: uid('g_'), subject: op.subject, score: op.score, max: op.max, scale, date: now.toISOString(), note: op.note, source: 'manual' });
       if (!d.targets.some((t) => t.subject === op.subject)) d.targets.push({ subject: op.subject, target: defaultTarget(scale), scale });
       return { data: re(d) };
@@ -143,9 +205,14 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
       return { data: fresh, message: '已换成一本新的演示周报' };
     }
     case 'wipe': {
-      const e = emptyData();
-      e.settings = { ...cur.settings };
-      return { data: e, message: '已清空，去「课表订阅」接入你的 ManageBac 日历吧' };
+      const nextCurriculum = cur.settings.curriculum ?? (cur.demo ? 'ap' : 'ib');
+      const e = emptyData(nextCurriculum);
+      e.settings = {
+        ...cur.settings,
+        curriculum: nextCurriculum,
+        subjects: cur.demo && !cur.settings.curriculum ? subjectsForCurriculum(nextCurriculum) : cur.settings.subjects,
+      };
+      return { data: e, message: '已彻底清空所有演示/旧数据，可以点顶部「导入课表」开始了' };
     }
   }
 }

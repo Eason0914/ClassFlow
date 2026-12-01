@@ -3,7 +3,8 @@
 
 export type Priority = 'P0' | 'P1' | 'P2' | 'P3';
 export type Load = 'high' | 'medium' | 'low';
-export type Scale = 'ib' | 'sat' | 'percent';
+export type Scale = 'ap' | 'ib' | 'sat' | 'percent';
+export type Curriculum = 'ap' | 'ib';
 export type Mood = 'fire' | 'steady' | 'grind';
 export type DeadlineSource = 'explicit' | 'managebac' | 'next-class' | 'default';
 
@@ -36,7 +37,8 @@ export interface ExternalCourse {
   start: string; // HH:MM
   end: string; // HH:MM
   location: string;
-  createdVia: 'settings' | 'chat' | 'demo';
+  kind?: 'school' | 'external'; // 'school' = 校内固定周课表（蓝）, default 'external' = 校外课（橙）
+  createdVia: 'settings' | 'chat' | 'demo' | 'import';
 }
 
 export interface Task {
@@ -133,6 +135,8 @@ export interface ModelPrice {
 }
 
 export interface Settings {
+  /** Curriculum preset ('ap' or 'ib'). */
+  curriculum?: Curriculum;
   /** Optional school bell schedule (P1, P2, …) so chat can understand "周五 p5". */
   periods?: TimeRange[];
   sleepStart: string;

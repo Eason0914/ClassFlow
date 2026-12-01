@@ -1,11 +1,12 @@
 import React, { useRef, useState } from 'react';
 import type { AppData, ExternalCourse, Subscription } from '../model.ts';
 import type { AppSettings } from '../model.ts';
-import type { TimeRange } from '../../../shared/types.ts';
+import type { Curriculum, TimeRange } from '../../../shared/types.ts';
 import { Card } from './Modals.tsx';
 import { CRAYON, Wax } from './bits.tsx';
 import { shortName } from '../pages/Grades.tsx';
 import { uid, WEEKDAY_ZH } from '../../../server/time.ts';
+import { ensureSubjectsForNames } from '../../../server/subjects.ts';
 
 type Tab = 'subs' | 'courses' | 'routine' | 'ai' | 'wechat' | 'data' | 'account';
 
@@ -27,6 +28,10 @@ export interface SettingsActions {
   saveIcs: () => Promise<string>;
   resetDemo: () => void;
   wipe: () => void;
+  wipeTasks?: () => void;
+  wipeSchoolClasses?: () => void;
+  setCurriculum?: (c: Curriculum) => void;
+  openTimetableImport?: () => void;
   /** returns a status line */
   backup?: () => Promise<string>;
   restore?: (json: string) => Promise<string>;
@@ -77,8 +82,8 @@ export function SettingsModal({ data, persistMode, aiAvailable, onClose, act, in
   const [tab, setTab] = useState<Tab>(initialTab ?? 'subs');
   const S = data.settings;
   const tabs = ([
-    ['subs', '课表订阅'],
-    ['courses', '校外课'],
+    ['subs', '课表导入 & 订阅'],
+    ['courses', '周课 & 科目'],
     ['routine', '作息偏好'],
     ['ai', 'AI 解析与额度'],
     ['wechat', '微信桥接'],
@@ -124,6 +129,19 @@ function SubsTab({ data, act, server }: { data: AppData; act: SettingsActions; s
   };
   return (
     <section>
+      {act.openTimetableImport && (
+        <div style={{ border: '2px solid var(--k)', padding: '12px 14px', marginBottom: 14, background: 'rgba(255,232,0,.18)' }}>
+          <h5 style={{ marginTop: 0 }}>📸 截图 / PDF 一键 AI 导入课表</h5>
+          <p className="note" style={{ marginTop: 4 }}>
+            没有日历订阅链接也没关系：直接上传学校课表截图或 PDF（支持 Ctrl+V 粘贴截图），AI 自动读取周一到周五各节课程与时间，预览微调后一键替换校内课表。
+          </p>
+          <div className="actions" style={{ marginTop: 8 }}>
+            <button className="btn-ink solid" onClick={act.openTimetableImport}>
+              上传课表截图 / PDF…
+            </button>
+          </div>
+        </div>
+      )}
       <ul className="list">
         {data.subscriptions.map((s) => (
           <li key={s.id} style={{ ['--c' as any]: s.kind === 'deadlines' ? CRAYON.ddl : CRAYON.school }}>
@@ -241,17 +259,76 @@ function SubsTab({ data, act, server }: { data: AppData; act: SettingsActions; s
 }
 
 function CoursesTab({ data, act }: { data: AppData; act: SettingsActions }) {
-  const [c, setC] = useState({ title: 'SAT 写作课', subject: 'SAT', weekday: 5, start: '19:00', end: '21:00', location: '' });
+  const [c, setC] = useState({ title: 'SAT 写作课', subject: data.settings.subjects.find((s) => s.name === 'SAT')?.name ?? data.settings.subjects[0]?.name ?? 'SAT', weekday: 5, start: '19:00', end: '21:00', location: '', kind: 'external' as 'school' | 'external' });
+  const [newSubj, setNewSubj] = useState('');
+  const cur = data.settings.curriculum ?? 'ap';
+  const schoolCount = data.courses.filter((x) => x.kind === 'school').length;
   return (
     <section>
-      <ul className="list">
+      <h5>课程体系与我的科目</h5>
+      <div className="actions" style={{ marginTop: 6, marginBottom: 8 }}>
+        {act.setCurriculum && (
+          <>
+            <button className={`btn-ink${cur === 'ap' ? ' solid' : ''}`} onClick={() => act.setCurriculum!('ap')}>
+              AP × SAT 科目预设
+            </button>
+            <button className={`btn-ink${cur === 'ib' ? ' solid' : ''}`} onClick={() => act.setCurriculum!('ib')}>
+              IB × SAT 科目预设
+            </button>
+          </>
+        )}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+        {data.settings.subjects.map((s) => (
+          <span key={s.name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1.4px solid var(--k)', padding: '2px 8px', fontSize: 12, background: 'var(--paper)' }}>
+            {shortName(s.name)}
+            {data.settings.subjects.length > 1 && (
+              <button
+                type="button"
+                aria-label={`移除科目 ${s.name}`}
+                onClick={() => act.updateSettings({ ...data.settings, subjects: data.settings.subjects.filter((x) => x.name !== s.name) })}
+                style={{ border: 0, background: 'none', padding: '0 2px', fontWeight: 700 }}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        ))}
+      </div>
+      <div className="frow" style={{ marginBottom: 14 }}>
+        <label className="field" style={{ flex: '2 1 200px' }}>
+          添加自定义科目（如 AP Euro、Honors Pre-Calc、竞赛）
+          <input id="c-newsubj" value={newSubj} onChange={(e) => setNewSubj(e.target.value)} placeholder="输入科目名后点添加" />
+        </label>
+        <button
+          className="btn-ink"
+          disabled={!newSubj.trim()}
+          onClick={() => {
+            const next = ensureSubjectsForNames(data.settings.subjects, [newSubj.trim()], cur);
+            act.updateSettings({ ...data.settings, subjects: next });
+            setNewSubj('');
+          }}
+        >
+          + 添加科目
+        </button>
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+        <h5 style={{ margin: 0 }}>每周固定课（校内 {schoolCount} 节 · 校外 {data.courses.length - schoolCount} 节）</h5>
+        {act.wipeSchoolClasses && schoolCount > 0 && (
+          <button className="btn-ink red" onClick={act.wipeSchoolClasses}>
+            清空全部校内课
+          </button>
+        )}
+      </div>
+      <ul className="list" style={{ marginTop: 8 }}>
         {data.courses.map((x) => (
-          <li key={x.id} style={{ ['--c' as any]: CRAYON.external }}>
+          <li key={x.id} style={{ ['--c' as any]: x.kind === 'school' ? CRAYON.school : CRAYON.external }}>
             <div>
               {x.title}
               <small>
-                每{WEEKDAY_ZH[x.weekday]} {x.start}–{x.end} · {shortName(x.subject)}
-                {x.location ? ` · ${x.location}` : ''} · {x.createdVia === 'chat' ? '聊天添加' : x.createdVia === 'demo' ? '演示' : '设置添加'}
+                {x.kind === 'school' ? '校内课' : '校外课'} · 每{WEEKDAY_ZH[x.weekday]} {x.start}–{x.end} · {shortName(x.subject)}
+                {x.location ? ` · ${x.location}` : ''} · {x.createdVia === 'chat' ? '聊天添加' : x.createdVia === 'demo' ? '演示' : x.createdVia === 'import' ? 'AI 导入' : '设置添加'}
               </small>
             </div>
             <button className="btn-ink red" onClick={() => act.removeCourse(x.id)}>
@@ -259,9 +336,17 @@ function CoursesTab({ data, act }: { data: AppData; act: SettingsActions }) {
             </button>
           </li>
         ))}
+        {!data.courses.length && <li>还没有每周固定课。可以点顶部「导入课表」上传截图/PDF，或在下方手动添加。</li>}
       </ul>
-      <h5 style={{ marginTop: 14 }}>加一门每周固定校外课</h5>
+      <h5 style={{ marginTop: 14 }}>手动加一门每周固定课</h5>
       <div className="frow">
+        <label className="field" style={{ flex: '0 1 95px' }}>
+          类型
+          <select id="c-kind" value={c.kind} onChange={(e) => setC({ ...c, kind: e.target.value as 'school' | 'external' })}>
+            <option value="school">校内课</option>
+            <option value="external">校外课</option>
+          </select>
+        </label>
         <label className="field">
           课程名
           <input id="c-title" value={c.title} onChange={(e) => setC({ ...c, title: e.target.value })} />
@@ -600,7 +685,7 @@ function WechatTab({ s, act, server }: { s: AppSettings; act: SettingsActions; s
 function DataTab({ data, act, persistMode, server }: { data: AppData; act: SettingsActions; persistMode: string; server?: ServerControls }) {
   const [ics, setIcs] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<'demo' | 'wipe' | null>(null);
+  const [confirm, setConfirm] = useState<'demo' | 'wipe' | 'wipeTasks' | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const restoreRef = useRef<HTMLInputElement>(null);
   const subUrl = server ? `${location.origin}${server.info.exportPath}` : '';
@@ -737,27 +822,38 @@ function DataTab({ data, act, persistMode, server }: { data: AppData; act: Setti
               ? '你的数据保存在这个浏览器里。'
               : '当前环境无法保存，刷新后会回到演示数据。'}
         {data.demo ? ' 现在是演示数据。' : ''}
+        {` 当前：${data.tasks.length} 个任务 · ${data.courses.length} 门周课 · ${data.events.length} 条日程事件 · ${data.grades.length} 条成绩。`}
       </p>
       <div className="actions">
         {confirm === null && (
           <>
-            <button className="btn-ink" onClick={() => setConfirm('demo')}>
-              一键重置为演示数据
-            </button>
+            {act.wipeTasks && (
+              <button className="btn-ink red" onClick={() => setConfirm('wipeTasks')}>
+                清空全部任务
+              </button>
+            )}
             <button className="btn-ink red" onClick={() => setConfirm('wipe')}>
-              清空成空白
+              彻底清空成空白
+            </button>
+            <button className="btn-ink" onClick={() => setConfirm('demo')}>
+              重置为演示数据
             </button>
           </>
         )}
         {confirm && (
           <>
             <span className="warn" style={{ marginTop: 0, alignSelf: 'center' }}>
-              {confirm === 'demo' ? '会用演示数据替换当前所有任务、成绩和课表，确定？' : '会删除所有任务、成绩、课表和涂鸦，确定？'}
+              {confirm === 'demo'
+                ? '会用演示数据替换当前所有任务、成绩和课表，确定？'
+                : confirm === 'wipeTasks'
+                  ? '会清空全部待办和已完成任务（保留课表和成绩），确定？'
+                  : '会删除所有任务、成绩、课表、DDL、对话和涂鸦，确定？'}
             </span>
             <button
               className="btn-ink red"
               onClick={() => {
                 if (confirm === 'demo') act.resetDemo();
+                else if (confirm === 'wipeTasks') act.wipeTasks?.();
                 else act.wipe();
                 setConfirm(null);
               }}

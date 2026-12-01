@@ -1,7 +1,7 @@
 import type { CalEvent, ExternalCourse } from '../shared/types.ts';
 import { addDays, atTime } from './time.ts';
 
-/** Concrete occurrences of weekly external courses inside [from, to]. */
+/** Concrete occurrences of weekly recurring courses (school timetable + external courses) inside [from, to]. */
 export function expandCourses(courses: ExternalCourse[], from: Date, to: Date): CalEvent[] {
   const out: CalEvent[] = [];
   let day = new Date(from.getFullYear(), from.getMonth(), from.getDate());
@@ -15,7 +15,7 @@ export function expandCourses(courses: ExternalCourse[], from: Date, to: Date): 
         id: `course:${c.id}:${s.toISOString()}`,
         source: `course:${c.id}`,
         kind: 'class',
-        external: true,
+        external: c.kind !== 'school',
         title: c.title,
         subject: c.subject,
         start: s.toISOString(),

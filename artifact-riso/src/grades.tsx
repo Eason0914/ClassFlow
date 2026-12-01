@@ -5,9 +5,44 @@ import { calibration, fmtScore, scaleMax } from '../../server/subjects.ts';
 import { addDays, startOfDay, startOfWeek, WEEKDAY_ZH } from '../../server/time.ts';
 import { INK, Ink } from './ink.tsx';
 
-const SHORT: Record<string, string> = { 'Math AA HL': '数学 AA HL', 'Physics HL': '物理 HL', 'Economics HL': '经济 HL', 'English A SL': '英语 A SL', 'Chinese B SL': '中文 B SL', TOK: 'TOK', SAT: 'SAT' };
+const SHORT: Record<string, string> = {
+  'Math AA HL': '数学 AA HL',
+  'Physics HL': '物理 HL',
+  'Economics HL': '经济 HL',
+  'English A SL': '英语 A SL',
+  'Chinese B SL': '中文 B SL',
+  TOK: 'TOK',
+  'AP Calculus BC': 'AP 微积分 BC',
+  'AP Calculus AB': 'AP 微积分 AB',
+  'AP Physics C': 'AP 物理 C',
+  'AP Physics 1': 'AP 物理 1',
+  'AP Chemistry': 'AP 化学',
+  'AP Biology': 'AP 生物',
+  'AP CSA': 'AP 计算机 A',
+  'AP Microeconomics': 'AP 微观经济',
+  'AP Macroeconomics': 'AP 宏观经济',
+  'AP Statistics': 'AP 统计',
+  'AP Psychology': 'AP 心理',
+  'AP US History': 'AP 美史',
+  'AP World History': 'AP 世界史',
+  'AP English Lang': 'AP 英语写作',
+  'AP English Lit': 'AP 英语文学',
+  'AP Chinese': 'AP 中文',
+  TOEFL: '托福',
+  SAT: 'SAT',
+};
 export const shortName = (s: string | null) => (s ? SHORT[s] ?? s : '其他');
 const TILE_INK = [INK.school, INK.external, INK.P2, INK.P1, INK.ddl, INK.P0];
+
+function defaultMaxFor(name: string, subjects: AppData['settings']['subjects']): string {
+  if (name === 'SAT') return '1600';
+  if (name === 'TOEFL') return '120';
+  const def = subjects.find((x) => x.name === name);
+  if (def?.scale === 'ib') return '7';
+  if (def?.scale === 'ap') return '5';
+  if (def?.scale === 'sat') return '1600';
+  return '100';
+}
 
 function groupBy(grades: Grade[]) {
   const m = new Map<string, Grade[]>();
@@ -24,7 +59,9 @@ export function GradeTiles({ data, selected, onSelect, onTarget, onAddGrade }: {
   const subjects = [...groups.keys()].sort((a, b) => (a === 'SAT' ? -1 : b === 'SAT' ? 1 : a.localeCompare(b)));
   const sel = selected && groups.has(selected) ? selected : subjects[0];
   const [editing, setEditing] = useState<string | null>(null);
-  const [form, setForm] = useState({ subject: 'Physics HL', score: '', max: '7', note: '测验' });
+  const firstSubj = data.settings.subjects[0]?.name ?? 'AP Calculus BC';
+  const [form, setForm] = useState({ subject: firstSubj, score: '', max: defaultMaxFor(firstSubj, data.settings.subjects), note: '测验' });
+  const activeSubject = data.settings.subjects.some((s) => s.name === form.subject) ? form.subject : firstSubj;
   return (
     <div className="col-stack print">
       <section>
@@ -90,12 +127,12 @@ export function GradeTiles({ data, selected, onSelect, onTarget, onAddGrade }: {
             const score = parseFloat(form.score);
             const max = parseFloat(form.max);
             if (!isFinite(score) || !isFinite(max) || max <= 0) return;
-            onAddGrade({ subject: form.subject, score, max, note: form.note });
-            setForm({ ...form, score: '' });
+            onAddGrade({ subject: activeSubject, score, max, note: form.note });
+            setForm({ ...form, subject: activeSubject, score: '' });
           }}
         >
           <span className="kicker">记一笔</span>
-          <select id="rg-subj" className="inline-in" value={form.subject} onChange={(e) => { const s = e.target.value; setForm({ ...form, subject: s, max: s === 'SAT' ? '1600' : '7', note: s === 'SAT' ? '模考' : form.note }); }}>
+          <select id="rg-subj" className="inline-in" value={activeSubject} onChange={(e) => { const s = e.target.value; setForm({ ...form, subject: s, max: defaultMaxFor(s, data.settings.subjects), note: s === 'SAT' || s === 'TOEFL' ? '模考' : form.note }); }}>
             {data.settings.subjects.map((s) => (
               <option key={s.name} value={s.name}>
                 {shortName(s.name)}

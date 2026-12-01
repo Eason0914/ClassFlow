@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Op } from '../artifact/src/ops.ts';
 import type { Stroke } from '../artifact/src/model.ts';
-import { apiKeyFor, resolveAiTarget, sharedBudgetCap, sharedOpenAiBase, sharedOpenAiModel } from './ai.ts';
+import { apiKeyFor, parseTimetableWithAi, resolveAiTarget, sharedBudgetCap, sharedOpenAiBase, sharedOpenAiModel } from './ai.ts';
 import {
   AuthStore,
   clearSessionCookie,
@@ -166,6 +166,23 @@ function mountNotebookRoutes(
       res.json(await resolve(req).svc.syncAll());
     } catch (e) {
       fail(res, e);
+    }
+  });
+  app.post('/api/timetable/parse', async (req, res) => {
+    try {
+      const { store, svc } = resolve(req);
+      const d = svc.data();
+      const images = Array.isArray(req.body?.images) ? req.body.images : [];
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const result = await parseTimetableWithAi(store, {
+        images,
+        text,
+        subjects: d.settings.subjects.map((s) => s.name),
+        curriculum: d.settings.curriculum ?? 'ap',
+      });
+      res.json(result);
+    } catch (e) {
+      fail(res, e, 422);
     }
   });
 

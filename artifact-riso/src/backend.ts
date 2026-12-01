@@ -2,7 +2,7 @@
 // build the server owns the data (so the WeChat webhook and the page always see the same notebook).
 import type { AppData, Stroke, Subscription } from '../../artifact/src/model.ts';
 import type { Intent } from '../../shared/types.ts';
-import { applyOp, resyncDemoSubs, type Op, type OpEnv } from '../../artifact/src/ops.ts';
+import { applyOp, resyncDemoSubs, type ImportedCourseItem, type Op, type OpEnv } from '../../artifact/src/ops.ts';
 import { buildDemo, demoProvider } from '../../artifact/src/demo.ts';
 import { clone, handleMessage, replan } from '../../artifact/src/engine.ts';
 import { buildExport, parseIcsText } from '../../artifact/src/icsb.ts';
@@ -77,6 +77,7 @@ export interface Backend {
     syncAll(): Promise<{ data: AppData; message?: string; error?: string }>;
     saveSettings(p: ServerPatch): Promise<ServerInfo>;
     testWebhook(sender: string, secret: string, text: string): Promise<{ status: number; body: unknown }>;
+    parseTimetable(input: { images?: string[]; text?: string }): Promise<{ courses: ImportedCourseItem[]; notes: string[]; model: string }>;
   };
 }
 
@@ -217,6 +218,7 @@ export function serverBackend(opts?: { onUnauthorized?: () => void }): Backend {
       syncAll: () => api('/api/sync', { method: 'POST' }).then((r: any) => track(r)),
       saveSettings: (p) => api<{ server: ServerInfo }>('/api/server', { method: 'PUT', body: JSON.stringify(p) }).then((r) => r.server),
       testWebhook: (sender, secret, text) => api('/api/wechat/test', { method: 'POST', body: JSON.stringify({ sender, secret, text }) }),
+      parseTimetable: (input) => api('/api/timetable/parse', { method: 'POST', body: JSON.stringify(input) }),
     },
   };
 }
