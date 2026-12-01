@@ -98,6 +98,69 @@ export function hasExam(c: CalEvent, exams: CalEvent[]): boolean {
 
 const classInk = (c: CalEvent, exam: boolean) => (c.external ? INK.external : exam ? INK.exam : INK.school);
 
+export interface LayoutSpan {
+  col: number;
+  cols: number;
+  span: number;
+}
+
+/**
+ * Side-by-side column packing (Apple/Google Calendar style) for overlapping timeline items.
+ * Connected overlapping clusters split horizontally into equal columns; items expand into
+ * adjacent unused columns whenever free during their own interval.
+ */
+export function layoutOverlaps(items: { id: string; start: number; end: number }[]): Map<string, LayoutSpan> {
+  const out = new Map<string, LayoutSpan>();
+  if (!items.length) return out;
+  const MIN_SPAN = 15 * 60_000;
+  const sorted = items
+    .map((x) => ({ id: x.id, start: x.start, end: Math.max(x.end, x.start + MIN_SPAN) }))
+    .sort((a, b) => a.start - b.start || b.end - a.end || a.id.localeCompare(b.id));
+
+  let cluster: typeof sorted = [];
+  let clusterEnd = -Infinity;
+
+  const flush = () => {
+    if (!cluster.length) return;
+    const colEnds: number[] = [];
+    const colItems: (typeof sorted)[] = [];
+    const placed: { item: (typeof sorted)[number]; col: number }[] = [];
+
+    for (const item of cluster) {
+      let col = colEnds.findIndex((e) => e <= item.start);
+      if (col < 0) {
+        col = colEnds.length;
+        colEnds.push(item.end);
+        colItems.push([item]);
+      } else {
+        colEnds[col] = item.end;
+        colItems[col].push(item);
+      }
+      placed.push({ item, col });
+    }
+    const cols = colEnds.length;
+    for (const p of placed) {
+      let span = 1;
+      for (let c = p.col + 1; c < cols; c++) {
+        const collides = colItems[c].some((o) => o.start < p.item.end && o.end > p.item.start);
+        if (collides) break;
+        span++;
+      }
+      out.set(p.item.id, { col: p.col, cols, span });
+    }
+    cluster = [];
+    clusterEnd = -Infinity;
+  };
+
+  for (const item of sorted) {
+    if (cluster.length && item.start >= clusterEnd) flush();
+    cluster.push(item);
+    if (item.end > clusterEnd) clusterEnd = item.end;
+  }
+  flush();
+  return out;
+}
+
 export function DayPoster({ day, data, now, justDone, onBlock, onEvent, onToggle }: DayProps) {
   const HOUR = 46;
   const H = (END_H - START_H) * HOUR;
@@ -110,10 +173,44 @@ export function DayPoster({ day, data, now, justDone, onBlock, onEvent, onToggle
   const ddls = deadlinesIn(data, a, b).filter((e) => dueTime(e) >= a && dueTime(e) < b);
   const exams = ddls.filter((e) => e.ddlType === 'exam' && !e.allDay);
   const allDay = ddls.filter((e) => e.allDay);
-  const timed = ddls.filter((e) => !e.allDay);
+  const timed = ddls.filter((e) => !e.allDay).sort((x, y2) => +dueTime(x) - +dueTime(y2));
   const isToday = sameDay(day, now);
   const taskMin = blocks.reduce((s, x) => s + minsOf(x.start, x.end), 0);
   const dd = String(day.getDate()).padStart(2, '0');
+
+  const layout = useMemo(() => {
+    const items = [
+      ...cls.map((c) => ({ id: `c:${c.id}`, start: +new Date(c.start), end: +new Date(c.end) })),
+      ...blocks
+        .filter((bk) => taskById.has(bk.taskId))
+        .map((bk) => ({ id: `b:${bk.id}`, start: +new Date(bk.start), end: +new Date(bk.end) })),
+    ];
+    return layoutOverlaps(items);
+  }, [cls, blocks, taskById]);
+
+  const colStyle = (key: string) => {
+    const l = layout.get(key) ?? { col: 0, cols: 1, span: 1 };
+    if (l.cols <= 1) return { left: 0, width: '100%' };
+    const pctLeft = (l.col / l.cols) * 100;
+    const pctWidth = (l.span / l.cols) * 100;
+    return {
+      left: `calc(${pctLeft}% + ${l.col > 0 ? 2 : 0}px)`,
+      width: `calc(${pctWidth}% - ${l.col > 0 ? 2 : 0}px - ${l.col + l.span < l.cols ? 2 : 0}px)`,
+    };
+  };
+
+  // De-overlap DUE tags if multiple deadlines share similar timestamps
+  const timedOffsets = useMemo(() => {
+    const out: number[] = [];
+    let prevTop = -Infinity;
+    for (const e of timed) {
+      const raw = y(dueTime(e));
+      const tagTop = Math.max(raw, prevTop + 24);
+      out.push(tagTop - raw);
+      prevTop = tagTop;
+    }
+    return out;
+  }, [timed]);
 
   return (
     <section className="poster print" aria-label={`${day.getMonth() + 1}月${day.getDate()}日 日程`}>
@@ -163,76 +260,101 @@ export function DayPoster({ day, data, now, justDone, onBlock, onEvent, onToggle
           ))}
           {isToday && <div className="past" style={{ height: y(now) }} />}
           {day < a && null}
-          {cls.map((c) => {
-            const s = new Date(c.start);
-            const e = new Date(c.end);
-            const top = y(s);
-            const h = Math.max(16, y(e) - top);
-            const exam = hasExam(c, exams);
-            return (
-              <div key={c.id} className={`blk${h < 40 ? ' sm' : ''}${exam ? ' exam' : ''}`} style={{ top, height: h - 3, left: 6, right: 'var(--blk-r, 124px)' }} onClick={() => onEvent(c)} role="button" tabIndex={0} onKeyDown={(k) => k.key === 'Enter' && onEvent(c)}>
-                <Ink ink={classInk(c, exam)} />
-                <span className="key" />
-                <div className="txt">
-                  <span className="t1">{c.title}</span>
-                  {h >= 36 && (
-                    <span className="t2">
-                      {fmtHM(s)}–{fmtHM(e)}
-                      {c.location ? ` · ${c.location}` : ''}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {blocks.map((bk) => {
-            const t = taskById.get(bk.taskId) as Task | undefined;
-            if (!t) return null;
-            const s = new Date(bk.start);
-            const e = new Date(bk.end);
-            const top = y(s);
-            const h = Math.max(18, y(e) - top);
-            const done = t.status === 'done';
-            return (
-              <div key={bk.id} className={`blk${h < 40 ? ' sm' : ''}${done ? ' done' : ''}`} style={{ top, height: h - 3, left: 6, right: 'var(--blk-r, 124px)' }} onClick={() => onBlock(bk)} role="button" tabIndex={0} onKeyDown={(k) => k.key === 'Enter' && onBlock(bk)}>
-                <Ink ink={done ? INK.k : taskInk(t.priority)} ht={done ? 1 : taskHt(t.priority)} />
-                <span className="key" />
-                <div className="txt" style={{ paddingRight: 34 }}>
-                  <span className="t1">
-                    {!done && <span className="pri">{t.priority}</span>}
-                    {t.title}
-                    {bk.parts > 1 ? `  ${bk.part}/${bk.parts}` : ''}
-                    {bk.locked && !done && <span className="lock">LOCK</span>}
-                  </span>
-                  {h >= 36 && (
-                    <span className="t2">
-                      {fmtHM(s)}–{fmtHM(e)} · {done ? '已完成' : PRIO_ZH[t.priority]}
-                    </span>
-                  )}
-                </div>
-                <button
-                  className={`tick${done ? ' on' : ''}`}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    if (!done) onToggle(t.id);
-                  }}
-                  aria-label={done ? `${t.title} 已完成` : `完成 ${t.title}`}
-                  aria-pressed={done}
-                  disabled={done}
+          <div className="blk-area" style={{ position: 'absolute', top: 0, bottom: 0, left: 6, right: timed.length ? 'var(--blk-r, 124px)' : 8 }}>
+            {cls.map((c) => {
+              const s = new Date(c.start);
+              const e = new Date(c.end);
+              const top = y(s);
+              const h = Math.max(16, y(e) - top);
+              const exam = hasExam(c, exams);
+              const l = layout.get(`c:${c.id}`);
+              const narrow = (l?.cols ?? 1) > 1;
+              return (
+                <div
+                  key={c.id}
+                  className={`blk${h < 40 ? ' sm' : ''}${narrow ? ' col' : ''}${exam ? ' exam' : ''}`}
+                  style={{ top, height: h - 3, ...colStyle(`c:${c.id}`) }}
+                  onClick={() => onEvent(c)}
+                  role="button"
+                  tabIndex={0}
+                  title={`${c.title} ${fmtHM(s)}–${fmtHM(e)}${c.location ? ` · ${c.location}` : ''}`}
+                  onKeyDown={(k) => k.key === 'Enter' && onEvent(c)}
                 >
-                  <svg viewBox="0 0 16 16">
-                    <path d="M2.5 8.5 L6.5 12.5 L14 3" />
-                  </svg>
-                </button>
-                {done && h >= 30 && <span className={`donestamp${justDone.has(t.id) ? ' anim' : ''}`}>DONE</span>}
-              </div>
-            );
-          })}
-          {timed.map((e) => {
+                  <Ink ink={classInk(c, exam)} />
+                  <span className="key" />
+                  <div className="txt">
+                    <span className="t1">{c.title}</span>
+                    {h >= 36 && (
+                      <span className="t2">
+                        {fmtHM(s)}–{fmtHM(e)}
+                        {c.location ? ` · ${c.location}` : ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {blocks.map((bk) => {
+              const t = taskById.get(bk.taskId) as Task | undefined;
+              if (!t) return null;
+              const s = new Date(bk.start);
+              const e = new Date(bk.end);
+              const top = y(s);
+              const h = Math.max(18, y(e) - top);
+              const done = t.status === 'done';
+              const l = layout.get(`b:${bk.id}`);
+              const narrow = (l?.cols ?? 1) > 1;
+              return (
+                <div
+                  key={bk.id}
+                  className={`blk${h < 40 ? ' sm' : ''}${narrow ? ' col' : ''}${done ? ' done' : ''}`}
+                  style={{ top, height: h - 3, ...colStyle(`b:${bk.id}`) }}
+                  onClick={() => onBlock(bk)}
+                  role="button"
+                  tabIndex={0}
+                  title={`${t.title} ${fmtHM(s)}–${fmtHM(e)}`}
+                  onKeyDown={(k) => k.key === 'Enter' && onBlock(bk)}
+                >
+                  <Ink ink={done ? INK.k : taskInk(t.priority)} ht={done ? 1 : taskHt(t.priority)} />
+                  <span className="key" />
+                  <div className="txt" style={{ paddingRight: narrow ? 28 : 34 }}>
+                    <span className="t1">
+                      {!done && <span className="pri">{t.priority}</span>}
+                      {t.title}
+                      {bk.parts > 1 ? `  ${bk.part}/${bk.parts}` : ''}
+                      {bk.locked && !done && <span className="lock">LOCK</span>}
+                    </span>
+                    {h >= 36 && (
+                      <span className="t2">
+                        {fmtHM(s)}–{fmtHM(e)} · {done ? '已完成' : PRIO_ZH[t.priority]}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    className={`tick${done ? ' on' : ''}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      if (!done) onToggle(t.id);
+                    }}
+                    aria-label={done ? `${t.title} 已完成` : `完成 ${t.title}`}
+                    aria-pressed={done}
+                    disabled={done}
+                  >
+                    <svg viewBox="0 0 16 16">
+                      <path d="M2.5 8.5 L6.5 12.5 L14 3" />
+                    </svg>
+                  </button>
+                  {done && h >= 30 && <span className={`donestamp${justDone.has(t.id) ? ' anim' : ''}`}>DONE</span>}
+                </div>
+              );
+            })}
+          </div>
+          {timed.map((e, idx) => {
             const due = dueTime(e);
+            const dy = timedOffsets[idx] ?? 0;
             return (
               <div key={e.id} className="due" style={{ top: y(due), left: 0 }} onClick={() => onEvent(e)} role="button" tabIndex={0} title={e.title}>
-                <span className="tag">
+                <span className="tag" style={dy ? { top: -12 + dy } : undefined}>
                   <b>DUE {fmtHM(due)}</b>
                   <span>{e.title.replace(/^[^:：]+[:：]\s*/, '')}</span>
                 </span>
@@ -284,6 +406,19 @@ export function WeekStrip({ weekStart, data, now, selected, onSelect, onPrev, on
           const db = wb.filter((b) => new Date(b.start) >= d && new Date(b.start) < e);
           const dd = ddl.filter((x) => dueTime(x) >= d && dueTime(x) < e);
           const p0 = db.some((b) => taskById.get(b.taskId)?.priority === 'P0' && taskById.get(b.taskId)?.status === 'pending');
+          const miniLayout = layoutOverlaps([
+            ...dc.map((c) => ({ id: `c:${c.id}`, start: +new Date(c.start), end: +new Date(c.end) })),
+            ...db.filter((b) => taskById.has(b.taskId)).map((b) => ({ id: `b:${b.id}`, start: +new Date(b.start), end: +new Date(b.end) })),
+          ]);
+          const miniCol = (key: string) => {
+            const l = miniLayout.get(key) ?? { col: 0, cols: 1, span: 1 };
+            if (l.cols <= 1) return { left: 2, right: 2 };
+            return {
+              left: `calc(${(l.col / l.cols) * 100}% + 1px)`,
+              width: `calc(${(l.span / l.cols) * 100}% - 2px)`,
+              right: 'auto' as const,
+            };
+          };
           return (
             <button key={i} className={`dcol${sameDay(d, now) ? ' today' : ''}${sameDay(d, selected) ? ' sel' : ''}${e <= now ? ' pastday' : ''}`} onClick={() => onSelect(d)} aria-pressed={sameDay(d, selected)} aria-label={`${d.getMonth() + 1}月${d.getDate()}日`}>
               <div className="dh">
@@ -292,7 +427,7 @@ export function WeekStrip({ weekStart, data, now, selected, onSelect, onPrev, on
               </div>
               <div className="mini">
                 {dc.map((c) => (
-                  <i key={c.id} className="bar" style={{ top: yy(new Date(c.start)) * MH, height: Math.max(3, (yy(new Date(c.end)) - yy(new Date(c.start))) * MH - 1.5) }}>
+                  <i key={c.id} className="bar" style={{ top: yy(new Date(c.start)) * MH, height: Math.max(3, (yy(new Date(c.end)) - yy(new Date(c.start))) * MH - 1.5), ...miniCol(`c:${c.id}`) }}>
                     <Ink ink={classInk(c, hasExam(c, weekExams))} />
                   </i>
                 ))}
@@ -300,7 +435,7 @@ export function WeekStrip({ weekStart, data, now, selected, onSelect, onPrev, on
                   const t = taskById.get(b.taskId);
                   if (!t) return null;
                   return (
-                    <i key={b.id} className="bar" style={{ top: yy(new Date(b.start)) * MH, height: Math.max(3, (yy(new Date(b.end)) - yy(new Date(b.start))) * MH - 1.5), left: 8, right: 8 }}>
+                    <i key={b.id} className="bar" style={{ top: yy(new Date(b.start)) * MH, height: Math.max(3, (yy(new Date(b.end)) - yy(new Date(b.start))) * MH - 1.5), ...miniCol(`b:${b.id}`) }}>
                       <Ink ink={t.status === 'done' ? INK.k : taskInk(t.priority)} ht={t.status === 'done' || t.priority === 'P3' ? 1 : undefined} />
                     </i>
                   );

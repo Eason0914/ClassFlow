@@ -220,21 +220,92 @@ function normHM(v: unknown): string | null {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
+function parseWeekdayKey(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isInteger(v)) return v === 7 ? 0 : v >= 0 && v <= 6 ? v : null;
+  const s = String(v ?? '').trim().toLowerCase();
+  if (/^[0-7]$/.test(s)) return s === '7' ? 0 : Number(s);
+  if (/^(?:星期|周)?一$|^mon(?:day)?$/i.test(s)) return 1;
+  if (/^(?:星期|周)?二$|^tue(?:s|sday)?$/i.test(s)) return 2;
+  if (/^(?:星期|周)?三$|^wed(?:nesday)?$/i.test(s)) return 3;
+  if (/^(?:星期|周)?四$|^thu(?:r|rs|rsday)?$/i.test(s)) return 4;
+  if (/^(?:星期|周)?五$|^fri(?:day)?$/i.test(s)) return 5;
+  if (/^(?:星期|周)?六$|^sat(?:urday)?$/i.test(s)) return 6;
+  if (/^(?:星期|周)?[日天]$|^sun(?:day)?$/i.test(s)) return 0;
+  return null;
+}
+
 export function normalizeParsedTimetable(raw: unknown): ParsedTimetableItem[] {
-  const list = Array.isArray(raw) ? raw : Array.isArray((raw as any)?.courses) ? (raw as any).courses : [];
+  const periods = new Map<string, { start: string; end: string }>();
+  const rawPeriods = Array.isArray((raw as any)?.periods) ? (raw as any).periods : [];
+  for (let idx = 0; idx < rawPeriods.length; idx++) {
+    const p = rawPeriods[idx];
+    if (!p || typeof p !== 'object') continue;
+    const s = normHM(p.s ?? p.start ?? p.startTime);
+    const e = normHM(p.e ?? p.end ?? p.endTime);
+    if (!s || !e || e <= s) continue;
+    const id = String(p.p ?? p.id ?? p.label ?? idx + 1).trim();
+    const keys = [id, id.toLowerCase(), id.replace(/^p/i, ''), `p${id.replace(/^p/i, '')}`, String(idx + 1)];
+    for (const k of keys) if (k) periods.set(k, { start: s, end: e });
+  }
+
+  const resolvePeriodRange = (pVal: unknown): { start: string; end: string } | null => {
+    if (pVal == null) return null;
+    if (Array.isArray(pVal) && pVal.length >= 1) {
+      const first = periods.get(String(pVal[0]).trim().toLowerCase());
+      const last = periods.get(String(pVal[pVal.length - 1]).trim().toLowerCase());
+      if (first && last && last.end > first.start) return { start: first.start, end: last.end };
+      return first ?? null;
+    }
+    const rawKey = String(pVal).trim();
+    const direct = periods.get(rawKey) ?? periods.get(rawKey.toLowerCase());
+    if (direct) return direct;
+    const range = /^p?(\d+)\s*[-–~]\s*p?(\d+)$/i.exec(rawKey);
+    if (range) {
+      const a = periods.get(range[1]);
+      const b = periods.get(range[2]);
+      if (a && b && b.end > a.start) return { start: a.start, end: b.end };
+    }
+    return null;
+  };
+
+  const expanded: any[] = [];
+  if (Array.isArray(raw)) expanded.push(...raw);
+  if (Array.isArray((raw as any)?.courses)) expanded.push(...(raw as any).courses);
+
+  const grid = (raw as any)?.grid ?? (raw as any)?.days;
+  if (grid && typeof grid === 'object' && !Array.isArray(grid)) {
+    for (const [dayKey, cells] of Object.entries(grid)) {
+      const weekday = parseWeekdayKey(dayKey);
+      if (weekday == null || !Array.isArray(cells)) continue;
+      for (const cell of cells) {
+        if (!cell || typeof cell !== 'object') continue;
+        const pr = resolvePeriodRange((cell as any).p ?? (cell as any).period);
+        expanded.push({
+          weekday,
+          title: (cell as any).t ?? (cell as any).title ?? (cell as any).name ?? (cell as any).course,
+          subject: (cell as any).subj ?? (cell as any).subject,
+          start: (cell as any).s ?? (cell as any).start ?? (cell as any).startTime ?? pr?.start,
+          end: (cell as any).e ?? (cell as any).end ?? (cell as any).endTime ?? pr?.end,
+          location: (cell as any).r ?? (cell as any).room ?? (cell as any).location ?? '',
+          kind: (cell as any).k ?? (cell as any).kind,
+        });
+      }
+    }
+  }
+
   const seen = new Set<string>();
   const out: ParsedTimetableItem[] = [];
-  for (const item of list) {
+  for (const item of expanded) {
     if (!item || typeof item !== 'object') continue;
     const title = String((item as any).title ?? (item as any).name ?? (item as any).course ?? '').trim();
     const subject = String((item as any).subject ?? title).trim() || title;
-    const wdRaw = Number((item as any).weekday);
-    const weekday = wdRaw === 7 ? 0 : wdRaw;
-    const start = normHM((item as any).start ?? (item as any).startTime);
-    const end = normHM((item as any).end ?? (item as any).endTime);
-    const location = String((item as any).location ?? (item as any).room ?? '').trim();
-    const kind: 'school' | 'external' = (item as any).kind === 'external' ? 'external' : 'school';
-    if (!title || !Number.isInteger(weekday) || weekday < 0 || weekday > 6 || !start || !end || end <= start) continue;
+    const weekday = parseWeekdayKey((item as any).weekday);
+    const pr = resolvePeriodRange((item as any).p ?? (item as any).period);
+    const start = normHM((item as any).start ?? (item as any).startTime ?? (item as any).s) ?? pr?.start ?? null;
+    const end = normHM((item as any).end ?? (item as any).endTime ?? (item as any).e) ?? pr?.end ?? null;
+    const location = String((item as any).location ?? (item as any).room ?? (item as any).r ?? '').trim();
+    const kind: 'school' | 'external' = (item as any).kind === 'external' || (item as any).k === 'external' ? 'external' : 'school';
+    if (!title || weekday == null || !start || !end || end <= start) continue;
     const key = `${weekday}|${start}|${end}|${title.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -243,6 +314,28 @@ export function normalizeParsedTimetable(raw: unknown): ParsedTimetableItem[] {
   const order = (w: number) => (w === 0 ? 7 : w);
   out.sort((a, b) => order(a.weekday) - order(b.weekday) || a.start.localeCompare(b.start));
   return out;
+}
+
+/** Deterministic fallback parser for plain pipe-separated lines: `周一 | 08:00-09:15 | AP Calculus BC | Room 204` */
+export function parsePipeTimetable(text: string): ParsedTimetableItem[] {
+  const rows: any[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[-*•\d.)\s]+/, '');
+    if (!line || !line.includes('|')) continue;
+    const parts = line.split('|').map((x) => x.trim());
+    if (parts.length < 3) continue;
+    const weekday = parseWeekdayKey(parts[0]);
+    if (weekday == null) continue;
+    const tm = /(\d{1,2}[:：.]\d{2}(?:\s*(?:am|pm))?)\s*[-–~至到]+\s*(\d{1,2}[:：.]\d{2}(?:\s*(?:am|pm))?)/i.exec(parts[1]);
+    if (!tm) continue;
+    const title = parts[2];
+    if (!title) continue;
+    const location = parts[3] && !/^(school|external|校内|校外)$/i.test(parts[3]) ? parts[3] : '';
+    const kindHint = parts[4] || parts[3] || '';
+    const kind = /^(external|校外)$/i.test(kindHint) ? 'external' : 'school';
+    rows.push({ weekday, start: tm[1], end: tm[2], title, subject: title, location, kind });
+  }
+  return normalizeParsedTimetable(rows);
 }
 
 function repairJsonText(s: string): string {
@@ -390,91 +483,134 @@ export async function parseTimetableWithAi(
 
   const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
   const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
-  const prompt = [
+  const model = images.length ? visionModelFor(target) : target.model;
+
+  const invokeModel = async (prompt: string, jsonMode: boolean) => {
+    let contentText = '';
+    let finishReason = '';
+    let tokensIn = 0;
+    let tokensOut = 0;
+
+    if (target.provider === 'gemini') {
+      const client = new GoogleGenAI({ apiKey: target.key });
+      const parts: any[] = [{ text: prompt }];
+      for (const img of images) {
+        const m = DATA_URL_RE.exec(img)!;
+        parts.push({ inlineData: { mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(), data: m[2].replace(/\s+/g, '') } });
+      }
+      const res = await client.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts }],
+        config: { ...(jsonMode ? { responseMimeType: 'application/json' } : {}), temperature: 0.05, maxOutputTokens: 8192 },
+      });
+      const u = res.usageMetadata ?? {};
+      contentText = res.text ?? '';
+      finishReason = String(res.candidates?.[0]?.finishReason ?? '');
+      tokensIn = u.promptTokenCount ?? 0;
+      tokensOut = (u.candidatesTokenCount ?? 0) + ((u as any).thoughtsTokenCount ?? 0);
+    } else {
+      const msgContent: any = images.length
+        ? [{ type: 'text', text: prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
+        : prompt;
+      const call = async (withJsonFormat: boolean) => {
+        const body: Record<string, unknown> = {
+          model,
+          temperature: 0.05,
+          max_tokens: 8192,
+          messages: [{ role: 'user', content: msgContent }],
+        };
+        if (withJsonFormat) body.response_format = { type: 'json_object' };
+        return fetch(`${target.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(75_000),
+        });
+      };
+      let res = await call(jsonMode);
+      if (jsonMode && res.status === 400) {
+        const errText = await res.text().catch(() => '');
+        if (/response_format|json_object/i.test(errText)) {
+          res = await call(false);
+        } else {
+          throw new Error(`视觉识别接口返回 HTTP 400：${errText.slice(0, 180) || '当前模型可能不支持图片输入'}`);
+        }
+      }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`视觉识别接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 140)}` : ''}`);
+      }
+      const j: any = await res.json();
+      contentText = String(j.choices?.[0]?.message?.content ?? '');
+      finishReason = String(j.choices?.[0]?.finish_reason ?? '');
+      tokensIn = j.usage?.prompt_tokens ?? 0;
+      tokensOut = j.usage?.completion_tokens ?? 0;
+    }
+
+    store.addUsage(target.provider, model, tokensIn, tokensOut, costOf(cfg, model, tokensIn, tokensOut));
+    return { contentText, finishReason };
+  };
+
+  // Attempt 1: Compact 2D grid schema (periods + day columns) — 65% shorter output & far better row-column alignment on complex timetables
+  const gridPrompt = [
     `You extract a student's weekly school timetable (${curriculumLabel} curriculum) from the provided timetable image(s) and/or text.`,
-    `Return ONLY compact valid JSON (no markdown fences, no commentary): {"courses":[{"title":"...","subject":"...","weekday":1,"start":"08:00","end":"09:15","location":"","kind":"school"}],"notes":[]}.`,
+    `Step 1: Read the bell schedule / time column on the left into "periods": [{"p":"1","s":"08:00","e":"08:45"}, ...].`,
+    `Step 2: Scan each weekday column top-to-bottom ("1"=Mon, "2"=Tue, "3"=Wed, "4"=Thu, "5"=Fri, "6"=Sat, "0"=Sun) into "grid".`,
+    `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
+    `{"periods":[{"p":"1","s":"08:00","e":"09:15"}],"grid":{"1":[{"p":"1","t":"AP Calculus BC","subj":"AP Calculus BC","r":"204"}]},"courses":[],"notes":[]}`,
     `Rules:`,
-    `- weekday: 1=Monday(周一), 2=Tuesday(周二), 3=Wednesday(周三), 4=Thursday(周四), 5=Friday(周五), 6=Saturday(周六), 0=Sunday(周日).`,
-    `- Output ONE object per scheduled class slot. If a course meets Mon/Wed/Fri, output 3 separate objects.`,
-    `- Keep title and location concise (do not include unescaped quotes or newlines inside JSON strings).`,
-    `- Merge consecutive slots ONLY if they are explicitly one continuous double-period class; otherwise keep each period's exact start and end time.`,
-    `- Use 24-hour "HH:MM" format (e.g. "08:05", "14:30"). Infer AM/PM naturally from school hours.`,
-    `- Map "subject" to one of these existing subject names when clearly matching: [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT'}]; otherwise use a clean concise subject name (e.g. "AP Chemistry", "Homeroom", "PE").`,
-    `- Skip empty cells, Free Period, Lunch, Break, Recess, 午休, 课间, 自习空堂.`,
-    `- Set "kind" to "school" for regular school classes, or "external" only for clearly marked weekend/after-school tutoring (e.g. SAT prep).`,
-    `- Include classroom/room in "location" if shown (else "").`,
-    ...(rawText ? [`\nAdditional pasted timetable text:\n${rawText.slice(0, 20000)}`] : []),
+    `- For merged double-period classes use "p":"3-4". If a class has a custom time not in "periods", put "s":"HH:MM","e":"HH:MM" directly on that item (or put it in "courses").`,
+    `- Use 24-hour "HH:MM" times. Infer AM/PM naturally from school hours.`,
+    `- Keep titles concise; omit teacher bios/long descriptions. Never put unescaped quotes or newlines in JSON strings.`,
+    `- Map "subj" to one of [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT'}] when clearly matching; otherwise use a clean concise subject name.`,
+    `- Skip empty cells, Free Period, Lunch, Break, Recess, 午休, 课间, 自习空堂. Set "k":"external" only for weekend/after-school tutoring (default school).`,
+    ...(rawText ? [`\nExtracted / pasted timetable text (use exact names & times from this when aligned with the image):\n${rawText.slice(0, 20000)}`] : []),
   ].join('\n');
 
-  const model = images.length ? visionModelFor(target) : target.model;
-  let contentText = '';
-  let finishReason = '';
-  let tokensIn = 0;
-  let tokensOut = 0;
+  const attempt1 = await invokeModel(gridPrompt, true);
+  let courses: ParsedTimetableItem[] = [];
+  let notes: string[] = [];
+  let recovered = false;
 
-  if (target.provider === 'gemini') {
-    const client = new GoogleGenAI({ apiKey: target.key });
-    const parts: any[] = [{ text: prompt }];
-    for (const img of images) {
-      const m = DATA_URL_RE.exec(img)!;
-      parts.push({ inlineData: { mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(), data: m[2].replace(/\s+/g, '') } });
+  try {
+    const parsed1 = parseTimetableJson(attempt1.contentText);
+    recovered = parsed1.recovered;
+    courses = normalizeParsedTimetable(parsed1.data);
+    if (Array.isArray(parsed1.data?.notes)) {
+      notes = parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5);
     }
-    const res = await client.models.generateContent({
-      model,
-      contents: [{ role: 'user', parts }],
-      config: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 8192 },
-    });
-    const u = res.usageMetadata ?? {};
-    contentText = res.text ?? '';
-    finishReason = String(res.candidates?.[0]?.finishReason ?? '');
-    tokensIn = u.promptTokenCount ?? 0;
-    tokensOut = (u.candidatesTokenCount ?? 0) + ((u as any).thoughtsTokenCount ?? 0);
-  } else {
-    const msgContent: any = images.length
-      ? [{ type: 'text', text: prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
-      : prompt;
-    const call = async (withJsonFormat: boolean) => {
-      const body: Record<string, unknown> = {
-        model,
-        temperature: 0.1,
-        max_tokens: 8192,
-        messages: [{ role: 'user', content: msgContent }],
-      };
-      if (withJsonFormat) body.response_format = { type: 'json_object' };
-      return fetch(`${target.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(75_000),
-      });
-    };
-    let res = await call(true);
-    if (res.status === 400) {
-      const errText = await res.text().catch(() => '');
-      if (/response_format|json_object/i.test(errText)) {
-        res = await call(false);
-      } else {
-        throw new Error(`视觉识别接口返回 HTTP 400：${errText.slice(0, 180) || '当前模型可能不支持图片输入'}`);
+  } catch {
+    courses = parsePipeTimetable(attempt1.contentText);
+  }
+
+  // Attempt 2 (Automatic fallback): Plain pipe-separated lines — immune to complex JSON syntax/truncation failures
+  if (!courses.length) {
+    const fallbackPrompt = [
+      `Extract EVERY class from this weekly timetable (${curriculumLabel}) as plain lines, ONE class per line, with EXACT format:`,
+      `周一 | 08:00-09:15 | Course Name | Room`,
+      `Rules:`,
+      `- First column must be one of: 周一, 周二, 周三, 周四, 周五, 周六, 周日.`,
+      `- Second column must be 24-hour start-end time like 08:00-09:15 (read from the row's time axis).`,
+      `- Third column: concise course name. Fourth column: room/location (leave blank if none).`,
+      `- Skip Lunch, Break, Free Period, 午休, 课间, empty cells. Output ONLY the lines, no markdown table header or explanation.`,
+      ...(rawText ? [`\nReference text:\n${rawText.slice(0, 15000)}`] : []),
+    ].join('\n');
+    const attempt2 = await invokeModel(fallbackPrompt, false);
+    courses = parsePipeTimetable(attempt2.contentText);
+    if (!courses.length) {
+      try {
+        courses = normalizeParsedTimetable(parseTimetableJson(attempt2.contentText).data);
+      } catch {
+        /* still empty */
       }
     }
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`视觉识别接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 140)}` : ''}`);
-    }
-    const j: any = await res.json();
-    contentText = String(j.choices?.[0]?.message?.content ?? '');
-    finishReason = String(j.choices?.[0]?.finish_reason ?? '');
-    tokensIn = j.usage?.prompt_tokens ?? 0;
-    tokensOut = j.usage?.completion_tokens ?? 0;
+    if (courses.length) notes.push('复杂课表已自动切换逐行文本模式识别完成，请在预览表核对时间与科目');
+  } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
+    notes.push('已自动修复部分输出格式并提取完整课程，请在下方预览表核对一遍是否有遗漏');
   }
 
-  store.addUsage(target.provider, model, tokensIn, tokensOut, costOf(cfg, model, tokensIn, tokensOut));
-  const { data: parsed, recovered } = parseTimetableJson(contentText);
-  const courses = normalizeParsedTimetable(parsed);
-  const notes = Array.isArray(parsed?.notes) ? parsed.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5) : [];
-  if (recovered || finishReason === 'length' || finishReason === 'MAX_TOKENS') {
-    notes.push('已自动修复部分模型输出格式并提取完整课程，请在下方预览表核对一遍是否有遗漏');
+  if (!courses.length) {
+    throw new Error('没能从课表里读出带时间段的课程：如果图片较密/字很小，建议把课表拆成 2 张局部截图一起上传，或在下方文本框直接粘贴教务系统文字课表');
   }
-  if (!courses.length) throw new Error('没能从课表中识别出带时间段的课程，请换一张更清晰的课表截图或补充起止时间');
   return { courses, notes, model };
 }

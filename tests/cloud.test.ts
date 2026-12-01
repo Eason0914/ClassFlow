@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createCloudApp } from '../server/app.ts';
 import { AuthStore, backupCloudData, RateLimiter, UserWorkspacePool } from '../server/auth.ts';
-import { normalizeParsedTimetable, parseTimetableJson, resolveAiTarget, visionModelFor } from '../server/ai.ts';
+import { normalizeParsedTimetable, parsePipeTimetable, parseTimetableJson, resolveAiTarget, visionModelFor } from '../server/ai.ts';
+import { layoutOverlaps } from '../artifact-riso/src/schedule.tsx';
 import { cloudDefaultConfig, Store } from '../server/store.ts';
 import { isValidSubscriptionUrl } from '../server/ics.ts';
 import { inferScale, scaleMax } from '../server/subjects.ts';
@@ -454,5 +455,55 @@ describe('cloud multi-user auth, isolation & security', () => {
     expect(chatUndo.body.data.courses.some((c: any) => c.title === 'AP Physics C')).toBe(true);
     // Chat messages are preserved
     expect(chatUndo.body.data.messages.some((m: any) => m.text === '恢复刚才删的课')).toBe(true);
+  });
+
+  it('packs overlapping events side-by-side and parses compact grid + pipe timetable formats', () => {
+    const H = 60 * 60_000;
+    const base = Date.UTC(2026, 11, 1, 0, 0);
+    // Cluster 1: A (9-12), B (9-10), C (9-10), D (10:30-11:30 overlaps only A -> expands span=2)
+    // Cluster 2: E (14-15 standalone -> full width cols=1)
+    const layout = layoutOverlaps([
+      { id: 'A', start: base + 9 * H, end: base + 12 * H },
+      { id: 'B', start: base + 9 * H, end: base + 10 * H },
+      { id: 'C', start: base + 9 * H, end: base + 10 * H },
+      { id: 'D', start: base + 10.5 * H, end: base + 11.5 * H },
+      { id: 'E', start: base + 14 * H, end: base + 15 * H },
+    ]);
+    expect(layout.get('A')).toEqual({ col: 0, cols: 3, span: 1 });
+    expect(layout.get('B')).toEqual({ col: 1, cols: 3, span: 1 });
+    expect(layout.get('C')).toEqual({ col: 2, cols: 3, span: 1 });
+    expect(layout.get('D')).toEqual({ col: 1, cols: 3, span: 2 });
+    expect(layout.get('E')).toEqual({ col: 0, cols: 1, span: 1 });
+
+    // Compact periods + grid schema (with single period, merged 2-3 lab, and explicit time override)
+    const gridExpanded = normalizeParsedTimetable({
+      periods: [
+        { p: '1', s: '08:00', e: '08:45' },
+        { p: '2', s: '08:55', e: '09:40' },
+        { p: '3', s: '09:50', e: '10:35' },
+      ],
+      grid: {
+        '1': [
+          { p: '1', t: 'AP Calculus BC', subj: 'AP Calculus BC', r: '204' },
+          { p: '2-3', t: 'AP Physics Lab', subj: 'AP Physics C', r: 'Lab 2' },
+        ],
+        周五: [{ s: '16:00', e: '17:30', t: 'Robotics Club', r: 'Maker', k: 'external' }],
+      },
+    });
+    expect(gridExpanded).toEqual([
+      { title: 'AP Calculus BC', subject: 'AP Calculus BC', weekday: 1, start: '08:00', end: '08:45', location: '204', kind: 'school' },
+      { title: 'AP Physics Lab', subject: 'AP Physics C', weekday: 1, start: '08:55', end: '10:35', location: 'Lab 2', kind: 'school' },
+      { title: 'Robotics Club', subject: 'Robotics Club', weekday: 5, start: '16:00', end: '17:30', location: 'Maker', kind: 'external' },
+    ]);
+
+    // Plain pipe-separated fallback parser
+    const piped = parsePipeTimetable(`
+      周一 | 08:00-09:15 | AP Chemistry | Lab 1
+      Tue | 10:00 - 11:15 | AP English Lang | Room 302
+      周六 | 14:00-17:00 | SAT 模考课 | 新东方 | external
+    `);
+    expect(piped).toHaveLength(3);
+    expect(piped[0]).toMatchObject({ weekday: 1, start: '08:00', end: '09:15', title: 'AP Chemistry', location: 'Lab 1', kind: 'school' });
+    expect(piped[2]).toMatchObject({ weekday: 6, start: '14:00', end: '17:00', title: 'SAT 模考课', kind: 'external' });
   });
 });
