@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { ChatMessage } from '../../artifact/src/model.ts';
 
 const CHIPS_IB = ['今天有什么安排？', '今晚背 30 分钟单词', '物理测验拿了 6/7', '这周六下午 2 点到 5 点加一节 SAT 模考课', '今晚太累了，把最靠前的任务移到明天', '什么最紧急？'];
-const CHIPS_AP = ['今天有什么安排？', '今晚背 30 分钟单词', 'AP 物理测验拿了 94 分', '这周六下午 2 点到 5 点加一节 SAT 模考课', '今晚太累了，把最靠前的任务移到明天', '什么最紧急？'];
+const CHIPS_AP = ['今天有什么安排？', '今晚背 30 分钟单词', 'AP 物理测验拿了 94 分', '把周五最后一节课删掉', '这周三的化学课停课', '什么最紧急？'];
 
 export function Letters(props: { messages: ChatMessage[]; busy: boolean; aiLabel: string; onSend: (t: string) => void; drawer?: boolean; onClose?: () => void; desktop?: boolean; wechatEnabled?: boolean; curriculum?: 'ap' | 'ib' }) {
   const [text, setText] = useState('');

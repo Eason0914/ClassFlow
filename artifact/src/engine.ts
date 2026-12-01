@@ -1,11 +1,11 @@
 // In-browser ClassFlow engine: the same deterministic scheduler + rules parser as the server build,
 // operating on one AppData object. The LLM only ever returns intents, never block timestamps.
-import type { Intent, Task, WeakSubject } from '../../shared/types.ts';
+import type { ExternalCourse, Intent, Task, WeakSubject } from '../../shared/types.ts';
 import { schedule, overlaps, type PlanTask } from '../../server/scheduler.ts';
 import { parseRules, guessEstimate, guessLoad } from '../../server/nlp/rules.ts';
 import { dueTime } from '../../server/due.ts';
-import { calibration, defaultTarget, fmtScore, inferScale, matchSubject, scaleMax, subjectDef, weakSubjects } from '../../server/subjects.ts';
-import { addDays, atTime, DAY, fmtDuration, fmtHM, fmtNice, hmToMin, MIN, parseLocal, startOfDay, uid, WEEKDAY_ZH } from '../../server/time.ts';
+import { calibration, defaultTarget, ensureSubjectsForNames, fmtScore, inferScale, matchSubject, scaleMax, subjectDef, weakSubjects } from '../../server/subjects.ts';
+import { addDays, atTime, DAY, fmtDate, fmtDuration, fmtHM, fmtNice, hmToMin, MIN, parseLocal, startOfDay, uid, WEEKDAY_ZH } from '../../server/time.ts';
 import { expandCourses } from '../../server/courses.ts';
 import { monthKey, type AppData, type CalEvent, type Mood } from './model.ts';
 
@@ -205,10 +205,16 @@ export function aiContext(d: AppData, now: Date): string {
   const ddl = deadlinesIn(d, now, to).map((e) => `${e.title} @${fmtNice(dueTime(e))}`);
   const tasks = d.tasks.filter((t) => t.status === 'pending').map((t) => `[${t.id}] ${t.title}${t.subject ? ` (${t.subject})` : ''}`);
   const subjects = d.settings.subjects.map((s) => `${s.name}=${s.aliases.slice(0, 3).join('/')}`);
+  const wdOrder = (w: number) => (w === 0 ? 7 : w);
+  const weekly = [...d.courses]
+    .sort((a, b) => wdOrder(a.weekday) - wdOrder(b.weekday) || a.start.localeCompare(b.start))
+    .slice(0, 60)
+    .map((c) => `[${c.id}] ${WEEKDAY_ZH[c.weekday]} ${c.start}-${c.end} ${c.title} (subj=${c.subject}, ${c.kind === 'school' ? 'school' : 'external'}${c.location ? `, loc=${c.location}` : ''})`);
   return [
     `now: ${fmtNice(now)} ${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()} (${Intl.DateTimeFormat().resolvedOptions().timeZone}); sleep ${d.settings.sleepStart}-${d.settings.wakeTime}`,
     `subjects: ${subjects.join('; ')}`,
     ...(d.settings.periods?.length ? [`school periods: ${d.settings.periods.map((p, i) => `P${i + 1} ${p.start}-${p.end}`).join(', ')}`] : []),
+    `weekly courses: ${weekly.join(' | ') || 'none'}`,
     `classes next 7d: ${[...bySubj].map(([k, v]) => `${k}: ${v.slice(0, 8).join(',')}`).join(' | ') || 'none'}`,
     `ManageBac DDL: ${ddl.slice(0, 8).join(' | ') || 'none'}`,
     `pending tasks: ${tasks.slice(0, 15).join(' | ') || 'none'}`,
@@ -261,7 +267,8 @@ export async function handleMessage(data: AppData, text: string, deps: ChatDeps)
   return { data: d, reply, parser, intents, note };
 }
 
-const HELP = '我能听懂这些：\n· 加任务「周五前写物理 IA 初稿 4 小时」\n· 完成「SAT 阅读刷完了，用了 70 分钟」\n· 推迟「今晚太累了，把最靠前的任务移到明天」\n· 加课「这周六下午 2 点到 5 点加一节 SAT 模考课」\n· 报分「物理测验拿了 6/7」\n· 记考试「月考：物理周五 P5，数学周四」\n· 查询「今天有什么安排？」「什么最紧急？」';
+const HELP =
+  '我能听懂这些：\n· 加任务「周五前写 AP 物理实验报告 2 小时」\n· 改课表「把周一上午的微积分改到 09:30-10:45」「删掉周五最后一节体育课」「这周三的化学课停课」\n· 加课「每周二 10:00-11:15 加一节 AP 化学校内课」「周六下午 2 点到 5 点加 SAT 模考课」\n· 完成 / 推迟「SAT 阅读刷完了，用了 70 分钟」「把最靠前的任务移到明天」\n· 报分 / 记考试「AP 物理测验拿了 94 分」「周五微积分月考」\n· 查询「今天有什么安排？」「什么最紧急？」';
 
 export function sanitizeIntents(raw: unknown): Intent[] {
   if (!Array.isArray(raw)) return [];
@@ -269,7 +276,24 @@ export function sanitizeIntents(raw: unknown): Intent[] {
   for (const r of raw as any[]) {
     if (!r || typeof r !== 'object') continue;
     const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : null);
+    const sAllowEmpty = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, 120) : null);
     const n = (v: unknown) => (typeof v === 'number' && isFinite(v) ? v : typeof v === 'string' && v.trim() && isFinite(+v) ? +v : null);
+    const wd = (v: unknown) => {
+      const x = n(v);
+      if (x == null || !Number.isInteger(x)) return null;
+      if (x === 7) return 0;
+      return x >= 0 && x <= 6 ? x : null;
+    };
+    const hm = (v: unknown) => {
+      if (typeof v !== 'string') return null;
+      const m = /^(\d{1,2})[:：](\d{2})$/.exec(v.trim());
+      if (!m) return null;
+      const hh = +m[1];
+      const mm = +m[2];
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    };
+    const kindOf = (v: unknown): 'school' | 'external' | null => (v === 'school' || v === 'external' ? v : null);
     switch (r.type) {
       case 'add_task':
         if (s(r.title)) out.push({ type: 'add_task', title: s(r.title)!, subject: s(r.subject), estimateMin: n(r.estimateMin), deadline: s(r.deadline), load: ['high', 'medium', 'low'].includes(r.load) ? r.load : null, splittable: typeof r.splittable === 'boolean' ? r.splittable : null, tonight: !!r.tonight });
@@ -280,10 +304,56 @@ export function sanitizeIntents(raw: unknown): Intent[] {
       case 'postpone':
         out.push({ type: 'postpone', target: s(r.target) ?? 'first', until: s(r.until) });
         break;
-      case 'add_course':
-        if (s(r.start) && s(r.end) && /^\d{1,2}:\d{2}$/.test(r.start) && /^\d{1,2}:\d{2}$/.test(r.end))
-          out.push({ type: 'add_course', title: s(r.title) ?? '校外课', subject: s(r.subject), recurring: !!r.recurring, weekday: n(r.weekday), date: s(r.date), start: r.start.padStart(5, '0'), end: r.end.padStart(5, '0'), location: s(r.location) });
+      case 'add_course': {
+        const st = hm(r.start);
+        const en = hm(r.end);
+        if (st && en)
+          out.push({ type: 'add_course', title: s(r.title) ?? '校外课', subject: s(r.subject), recurring: !!r.recurring, weekday: wd(r.weekday), date: s(r.date), start: st, end: en, location: s(r.location), kind: kindOf(r.kind) });
         break;
+      }
+      case 'update_course': {
+        const courseId = s(r.courseId);
+        const matchTitle = s(r.matchTitle);
+        const matchWeekday = wd(r.matchWeekday);
+        const matchStart = hm(r.matchStart);
+        if (courseId || matchTitle || matchWeekday != null || matchStart) {
+          out.push({
+            type: 'update_course',
+            courseId,
+            matchTitle,
+            matchWeekday,
+            matchStart,
+            allMatching: !!r.allMatching,
+            title: s(r.title),
+            subject: s(r.subject),
+            weekday: wd(r.weekday),
+            start: hm(r.start),
+            end: hm(r.end),
+            location: sAllowEmpty(r.location),
+            kind: kindOf(r.kind),
+          });
+        }
+        break;
+      }
+      case 'delete_course': {
+        const courseId = s(r.courseId);
+        const matchTitle = s(r.matchTitle);
+        const matchWeekday = wd(r.matchWeekday);
+        const matchStart = hm(r.matchStart);
+        const date = s(r.date);
+        if (courseId || matchTitle || matchWeekday != null || matchStart || (date && /^\d{4}-\d{2}-\d{2}$/.test(date))) {
+          out.push({
+            type: 'delete_course',
+            courseId,
+            matchTitle,
+            matchWeekday,
+            matchStart,
+            date: date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null,
+            allMatching: !!r.allMatching,
+          });
+        }
+        break;
+      }
       case 'query':
         out.push({ type: 'query', scope: ['today', 'tomorrow', 'urgent', 'week'].includes(r.scope) ? r.scope : 'today' });
         break;
@@ -291,7 +361,6 @@ export function sanitizeIntents(raw: unknown): Intent[] {
         if (s(r.subject) && n(r.score) != null) out.push({ type: 'grade', subject: s(r.subject)!, score: n(r.score)!, max: n(r.max), note: s(r.note) });
         break;
       case 'add_exam': {
-        const hm = (v: unknown) => (typeof v === 'string' && /^\d{1,2}:\d{2}$/.test(v.trim()) ? v.trim().padStart(5, '0') : null);
         const date = s(r.date);
         if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) out.push({ type: 'add_exam', title: s(r.title) ?? '考试', subject: s(r.subject), date, start: hm(r.start), end: hm(r.end) });
         break;
@@ -302,6 +371,35 @@ export function sanitizeIntents(raw: unknown): Intent[] {
     }
   }
   return out;
+}
+
+function findMatchingCourses(
+  d: AppData,
+  q: { courseId?: string | null; matchTitle?: string | null; matchWeekday?: number | null; matchStart?: string | null; allMatching?: boolean | null },
+): ExternalCourse[] {
+  if (q.courseId) {
+    const exact = d.courses.find((c) => c.id === q.courseId);
+    if (exact) return [exact];
+  }
+  const needle = q.matchTitle?.trim().toLowerCase() ?? '';
+  const matchedSubj = needle ? matchSubject(needle, d.settings.subjects)?.toLowerCase() ?? null : null;
+  let candidates = [...d.courses];
+  if (q.matchWeekday != null) candidates = candidates.filter((c) => c.weekday === q.matchWeekday);
+  if (q.matchStart) {
+    const targetMin = hmToMin(q.matchStart);
+    candidates = candidates.filter((c) => Math.abs(hmToMin(c.start) - targetMin) <= 10);
+  }
+  if (needle) {
+    candidates = candidates.filter((c) => {
+      const t = c.title.toLowerCase();
+      const sb = c.subject.toLowerCase();
+      return t.includes(needle) || sb.includes(needle) || needle.includes(t) || (matchedSubj && (sb === matchedSubj || t.includes(matchedSubj)));
+    });
+  }
+  if (!candidates.length) return [];
+  const wdOrder = (w: number) => (w === 0 ? 7 : w);
+  candidates.sort((a, b) => wdOrder(a.weekday) - wdOrder(b.weekday) || a.start.localeCompare(b.start));
+  return q.allMatching ? candidates : [candidates[0]];
 }
 
 function applyIntent(d: AppData, it: Intent, now: Date): { data: AppData; line?: string; added?: { id: string; note: string } } {
@@ -372,20 +470,103 @@ function applyIntent(d: AppData, it: Intent, now: Date): { data: AppData; line?:
       return { data: d, line: `↷ 已把 ${targets.map((t) => `「${t.title}」`).join('、')} 推到 ${fmtNice(until, now)} 之后，空出来的时间先让你歇会儿。` };
     }
     case 'add_course': {
-      const subject = (it.subject && (subjectDef(it.subject, S.subjects)?.name ?? matchSubject(it.subject, S.subjects))) || matchSubject(it.title, S.subjects) || 'SAT';
+      const resolvedSubj = (it.subject && (subjectDef(it.subject, S.subjects)?.name ?? matchSubject(it.subject, S.subjects))) || matchSubject(it.title, S.subjects);
+      const subject = resolvedSubj || it.subject?.trim() || (it.kind === 'school' ? it.title.trim() : 'SAT');
       if (hmToMin(it.end) <= hmToMin(it.start)) return { data: d, line: `🤔 课的结束时间 ${it.end} 早于开始 ${it.start}，没加上。` };
+      if (!subjectDef(subject, S.subjects)) {
+        d.settings.subjects = ensureSubjectsForNames(d.settings.subjects, [subject], d.settings.curriculum ?? 'ap');
+      }
+      const kind = it.kind === 'school' ? 'school' : 'external';
       if (it.recurring) {
         const wd = it.weekday ?? now.getDay();
-        d.courses.push({ id: uid('c_'), title: it.title, subject, weekday: wd, start: it.start, end: it.end, location: it.location ?? '', createdVia: 'chat' });
-        return { data: d, line: `📘 已加每周固定课「${it.title}」${WEEKDAY_ZH[wd]} ${it.start}–${it.end}，以后排程都会绕开它。` };
+        d.courses.push({ id: uid('c_'), title: it.title, subject, weekday: wd, start: it.start, end: it.end, location: it.location ?? '', kind, createdVia: 'chat' });
+        return { data: d, line: `📘 已加每周${kind === 'school' ? '校内' : '校外'}课「${it.title}」${WEEKDAY_ZH[wd]} ${it.start}–${it.end}${it.location ? `（${it.location}）` : ''}，排程已自动绕开它。` };
       }
       const day = it.date ? parseLocal(it.date)! : startOfDay(now);
       const s = atTime(day, it.start);
       const e = atTime(day, it.end);
       const clash = classesIn(d, s, e).filter((c) => overlaps({ start: +s, end: +e }, { start: +new Date(c.start), end: +new Date(c.end) }));
-      d.events.push({ id: uid('ev_'), source: 'manual', kind: 'class', external: true, title: it.title, subject, start: s.toISOString(), end: e.toISOString(), allDay: false, location: it.location ?? null, ddlType: null });
+      d.events.push({ id: uid('ev_'), source: 'manual', kind: 'class', external: kind !== 'school', title: it.title, subject, start: s.toISOString(), end: e.toISOString(), allDay: false, location: it.location ?? null, ddlType: null });
       const moved = d.blocks.filter((b) => !b.locked && overlaps({ start: +s - S.bufferMin * MIN, end: +e + S.bufferMin * MIN }, { start: +new Date(b.start), end: +new Date(b.end) })).length;
       return { data: d, line: `📘 已加临时课「${it.title}」${fmtNice(s, now)}–${it.end}${clash.length ? `（⚠️ 和「${clash[0].title}」时间重叠）` : ''}${moved ? `，原来在这段的 ${moved} 个任务块已挪走` : ''}。` };
+    }
+    case 'update_course': {
+      const targets = findMatchingCourses(d, it);
+      if (!targets.length) return { data: d, line: `🤔 在课表里没找到要修改的课${it.matchTitle ? `「${it.matchTitle}」` : ''}，可以告诉我星期几几点或完整课名。` };
+      const changed: string[] = [];
+      for (const c of targets) {
+        const nextStart = it.start ?? c.start;
+        const nextEnd = it.end ?? c.end;
+        if (hmToMin(nextEnd) <= hmToMin(nextStart)) {
+          return { data: d, line: `🤔 「${c.title}」的新结束时间 ${nextEnd} 早于开始 ${nextStart}，没改上。` };
+        }
+        if (it.title) c.title = it.title;
+        if (it.subject) {
+          const subj = subjectDef(it.subject, S.subjects)?.name ?? matchSubject(it.subject, S.subjects) ?? it.subject;
+          if (!subjectDef(subj, d.settings.subjects)) {
+            d.settings.subjects = ensureSubjectsForNames(d.settings.subjects, [subj], d.settings.curriculum ?? 'ap');
+          }
+          c.subject = subj;
+        }
+        if (it.weekday != null) c.weekday = it.weekday;
+        c.start = nextStart;
+        c.end = nextEnd;
+        if (it.location != null) c.location = it.location;
+        if (it.kind) c.kind = it.kind;
+        changed.push(`${WEEKDAY_ZH[c.weekday]} ${c.start}–${c.end}「${c.title}」${c.location ? `（${c.location}）` : ''}`);
+      }
+      return { data: d, line: `✏️ 已修改课表（${changed.length} 节）：${changed.slice(0, 6).join('、')}${changed.length > 6 ? '…' : ''}，待办已按新课表重排。` };
+    }
+    case 'delete_course': {
+      if (it.date) {
+        const day = parseLocal(it.date);
+        if (!day) return { data: d, line: `🤔 没看懂要取消课的日期「${it.date}」。` };
+        const dateKey = fmtDate(day);
+        const removed: string[] = [];
+        // 1. Check single-date events on that day
+        const needle = it.matchTitle?.trim().toLowerCase() ?? '';
+        const beforeLen = d.events.length;
+        d.events = d.events.filter((e) => {
+          if (e.kind !== 'class') return true;
+          const es = new Date(e.start);
+          if (fmtDate(es) !== dateKey) return true;
+          if (it.matchStart && Math.abs(hmToMin(fmtHM(es)) - hmToMin(it.matchStart)) > 10) return true;
+          if (needle && !e.title.toLowerCase().includes(needle) && !(e.subject?.toLowerCase().includes(needle))) return true;
+          removed.push(`${fmtHM(es)}「${e.title}」`);
+          return false;
+        });
+        // 2. Also add exdate to matching weekly course(s) on that weekday
+        const weeklyHits = findMatchingCourses(d, { ...it, matchWeekday: it.matchWeekday ?? day.getDay() });
+        for (const c of weeklyHits) {
+          c.exdates = [...new Set([...(c.exdates ?? []), dateKey])];
+          removed.push(`${c.start}–${c.end}「${c.title}」`);
+        }
+        if (!removed.length && d.events.length === beforeLen) {
+          return { data: d, line: `🤔 ${dateKey} 没找到要取消的课${it.matchTitle ? `「${it.matchTitle}」` : ''}。` };
+        }
+        return { data: d, line: `🗑 已仅取消 ${dateKey} 的 ${removed.join('、')}（不影响其他周），空出的时间已自动重排。` };
+      }
+      const targets = findMatchingCourses(d, it);
+      if (targets.length) {
+        const ids = new Set(targets.map((c) => c.id));
+        d.courses = d.courses.filter((c) => !ids.has(c.id));
+        const desc = targets.slice(0, 6).map((c) => `${WEEKDAY_ZH[c.weekday]} ${c.start}–${c.end}「${c.title}」`).join('、');
+        return { data: d, line: `🗑 已从每周课表删掉 ${targets.length} 节课：${desc}${targets.length > 6 ? '…' : ''}，待办已重新排程。` };
+      }
+      // Fallback: delete matching manual/imported class event in d.events
+      const needle = it.matchTitle?.trim().toLowerCase() ?? '';
+      const matchedEvs = d.events.filter((e) => {
+        if (e.kind !== 'class') return false;
+        const es = new Date(e.start);
+        if (it.matchWeekday != null && es.getDay() !== it.matchWeekday) return false;
+        if (it.matchStart && Math.abs(hmToMin(fmtHM(es)) - hmToMin(it.matchStart)) > 10) return false;
+        if (needle && !e.title.toLowerCase().includes(needle) && !(e.subject?.toLowerCase().includes(needle))) return false;
+        return true;
+      });
+      if (!matchedEvs.length) return { data: d, line: `🤔 课表里没找到要删除的课${it.matchTitle ? `「${it.matchTitle}」` : ''}。` };
+      const rmIds = new Set((it.allMatching ? matchedEvs : [matchedEvs[0]]).map((e) => e.id));
+      d.events = d.events.filter((e) => !rmIds.has(e.id));
+      return { data: d, line: `🗑 已删除 ${rmIds.size} 条课程日程，待办已重新排程。` };
     }
     case 'add_exam':
       return addExam(d, it, now);
@@ -501,7 +682,9 @@ Intent shapes:
 - {"type":"add_task","title":"short title in the user's language","subject":"one of the subject names or null","estimateMin":number|null,"deadline":"YYYY-MM-DDTHH:MM local or null","load":"high|medium|low","splittable":bool,"tonight":bool}
 - {"type":"complete","target":"task id from the list, or keywords, or \\"first\\"","actualMin":number|null}
 - {"type":"postpone","target":"task id | keywords | \\"first\\" | \\"all_today\\"","until":"YYYY-MM-DD or YYYY-MM-DDTHH:MM or null (=tomorrow)"}
-- {"type":"add_course","title":"...","subject":"...","recurring":bool,"weekday":0-6|null (0=Sun),"date":"YYYY-MM-DD"|null,"start":"HH:MM","end":"HH:MM","location":string|null}
+- {"type":"add_course","title":"...","subject":"...","recurring":bool,"weekday":0-6|null (0=Sun),"date":"YYYY-MM-DD"|null,"start":"HH:MM","end":"HH:MM","location":string|null,"kind":"school"|"external"} — add a school class (kind="school") or tutoring/after-school class (kind="external").
+- {"type":"update_course","courseId":"id from weekly courses or null","matchTitle":"keywords or null","matchWeekday":0-6|null,"matchStart":"HH:MM or null","allMatching":bool,"title":"new title or null","subject":"new subject or null","weekday":0-6|null,"start":"HH:MM or null","end":"HH:MM or null","location":"new room or null","kind":"school"|"external"|null} — permanently modify an existing weekly class (time, weekday, name, subject, room, or school/external). Always prefer exact courseId from "weekly courses" when editing specific slot(s); emit multiple update_course intents or set allMatching=true for batch edits.
+- {"type":"delete_course","courseId":"id from weekly courses or null","matchTitle":"keywords or null","matchWeekday":0-6|null,"matchStart":"HH:MM or null","date":"YYYY-MM-DD or null","allMatching":bool} — remove class(es) from the weekly timetable (date=null), OR cancel ONLY one specific date's occurrence when date="YYYY-MM-DD" (e.g. "这周三的物理课停课"). To reschedule a class for ONE day only, emit delete_course(date=...) + add_course(recurring=false, date=..., kind="school").
 - {"type":"query","scope":"today|tomorrow|urgent|week"}
 - {"type":"grade","subject":"subject name","score":number,"max":number|null (5 for AP exam, 7 for IB, 1600 for SAT, 100 for school quiz/test unless stated),"note":"测验/模考/考试 or null"}
 - {"type":"add_exam","title":"short name, e.g. 物理月考","subject":"one of the subject names or null","date":"YYYY-MM-DD","start":"HH:MM or null","end":"HH:MM or null"} — a test/exam/月考/quiz happening at a time (one item per subject). Use "school periods" for P1/P2…; with only a weekday, start=null (the planner uses that subject's class that day); with a weekday and no date, the nearest upcoming one.

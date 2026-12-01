@@ -9,6 +9,9 @@ import { normalizeParsedTimetable, parseTimetableJson, resolveAiTarget, visionMo
 import { cloudDefaultConfig, Store } from '../server/store.ts';
 import { isValidSubscriptionUrl } from '../server/ics.ts';
 import { inferScale, scaleMax } from '../server/subjects.ts';
+import { aiContext, classesIn, handleMessage } from '../artifact/src/engine.ts';
+import { cloudInitialData } from '../artifact/src/model.ts';
+import { addDays, startOfDay } from '../server/time.ts';
 import { MON } from './helpers.ts';
 
 function setupCloud(opts: { inviteCode?: string; maxUsers?: number; maxHits?: number } = {}) {
@@ -250,5 +253,79 @@ describe('cloud multi-user auth, isolation & security', () => {
     const rec2 = parseTimetableJson(truncated);
     expect(rec2.recovered).toBe(true);
     expect(normalizeParsedTimetable(rec2.data)).toHaveLength(2);
+  });
+
+  it('lets chatbox AI edit, batch-update, delete, and single-day-cancel timetable classes', async () => {
+    const now = MON(); // Mon 2026-11-30
+    let d = cloudInitialData(now);
+    d.courses = [
+      { id: 'c_calc_mon', title: 'AP Calculus BC', subject: 'AP Calculus BC', weekday: 1, start: '08:00', end: '09:15', location: 'R201', kind: 'school', createdVia: 'import' },
+      { id: 'c_phys_mon', title: 'AP Physics C', subject: 'AP Physics C', weekday: 1, start: '09:30', end: '10:45', location: 'Lab 1', kind: 'school', createdVia: 'import' },
+      { id: 'c_phys_wed', title: 'AP Physics C', subject: 'AP Physics C', weekday: 3, start: '13:30', end: '14:45', location: 'Lab 1', kind: 'school', createdVia: 'import' },
+      { id: 'c_pe_fri', title: 'PE', subject: 'PE', weekday: 5, start: '15:00', end: '16:15', location: 'Gym', kind: 'school', createdVia: 'import' },
+    ];
+
+    // aiContext exposes exact weekly course IDs to the LLM
+    const ctx = aiContext(d, now);
+    expect(ctx).toContain('[c_calc_mon] 周一 08:00-09:15 AP Calculus BC');
+    expect(ctx).toContain('[c_pe_fri] 周五 15:00-16:15 PE');
+
+    // 1. Update time & room by courseId + batch-update all AP Physics rooms
+    const r1 = await handleMessage(d, '把周一微积分改到08:15-09:20，所有物理课教室改到Lab 3', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [
+          { type: 'update_course', courseId: 'c_calc_mon', start: '08:15', end: '09:20', location: 'R305' },
+          { type: 'update_course', matchTitle: 'AP Physics C', allMatching: true, location: 'Lab 3' },
+        ],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r1.data;
+    expect(d.courses.find((c) => c.id === 'c_calc_mon')).toMatchObject({ start: '08:15', end: '09:20', location: 'R305' });
+    expect(d.courses.filter((c) => c.subject === 'AP Physics C').every((c) => c.location === 'Lab 3')).toBe(true);
+
+    // 2. Single-day cancellation (2026-12-02 Wed) leaves next week (2026-12-09 Wed) intact
+    const r2 = await handleMessage(d, '这周三物理课停课', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [{ type: 'delete_course', courseId: 'c_phys_wed', date: '2026-12-02' }],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r2.data;
+    const wed1 = classesIn(d, startOfDay(new Date(2026, 11, 2)), addDays(startOfDay(new Date(2026, 11, 2)), 1));
+    const wed2 = classesIn(d, startOfDay(new Date(2026, 11, 9)), addDays(startOfDay(new Date(2026, 11, 9)), 1));
+    expect(wed1.some((c) => c.title === 'AP Physics C')).toBe(false);
+    expect(wed2.some((c) => c.title === 'AP Physics C')).toBe(true);
+
+    // 3. Permanent delete of weekly PE + add a new school class (kind='school' -> external: false)
+    const r3 = await handleMessage(d, '删掉周五PE，改成每周五15:00-16:15 AP Art History 校内课', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [
+          { type: 'delete_course', courseId: 'c_pe_fri' },
+          { type: 'add_course', title: 'AP Art History', subject: 'AP Art History', recurring: true, weekday: 5, start: '15:00', end: '16:15', location: 'Art 201', kind: 'school' },
+        ],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r3.data;
+    expect(d.courses.some((c) => c.id === 'c_pe_fri')).toBe(false);
+    const added = d.courses.find((c) => c.title === 'AP Art History');
+    expect(added).toMatchObject({ weekday: 5, start: '15:00', end: '16:15', kind: 'school', location: 'Art 201' });
+    expect(d.settings.subjects.some((s) => s.name === 'AP Art History')).toBe(true);
   });
 });

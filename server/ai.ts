@@ -174,7 +174,7 @@ async function callOpenAI(base: string, apiKey: string, model: string, prompt: s
     const body: Record<string, unknown> = {
       model,
       temperature: 0.1,
-      max_tokens: 1500,
+      max_tokens: 3000,
       messages: [{ role: 'user', content: prompt }],
     };
     if (withJsonFormat) body.response_format = { type: 'json_object' };

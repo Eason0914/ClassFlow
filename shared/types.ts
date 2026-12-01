@@ -38,6 +38,7 @@ export interface ExternalCourse {
   end: string; // HH:MM
   location: string;
   kind?: 'school' | 'external'; // 'school' = 校内固定周课表（蓝）, default 'external' = 校外课（橙）
+  exdates?: string[]; // single-day cancellations ("YYYY-MM-DD")
   createdVia: 'settings' | 'chat' | 'demo' | 'import';
 }
 
@@ -238,6 +239,31 @@ export type Intent =
       start: string;
       end: string;
       location?: string | null;
+      kind?: 'school' | 'external' | null;
+    }
+  | {
+      type: 'update_course';
+      courseId?: string | null;
+      matchTitle?: string | null;
+      matchWeekday?: number | null;
+      matchStart?: string | null;
+      allMatching?: boolean | null;
+      title?: string | null;
+      subject?: string | null;
+      weekday?: number | null;
+      start?: string | null;
+      end?: string | null;
+      location?: string | null;
+      kind?: 'school' | 'external' | null;
+    }
+  | {
+      type: 'delete_course';
+      courseId?: string | null;
+      matchTitle?: string | null;
+      matchWeekday?: number | null;
+      matchStart?: string | null;
+      date?: string | null; // YYYY-MM-DD for single-day cancellation
+      allMatching?: boolean | null;
     }
   | { type: 'query'; scope: 'today' | 'tomorrow' | 'urgent' | 'week' }
   | { type: 'grade'; subject: string; score: number; max?: number | null; note?: string | null }
