@@ -19,14 +19,20 @@ export interface ChatReply {
 
 export interface ServerInfo {
   desktop: boolean;
+  cloud?: boolean;
   wechatEnabled: boolean;
+  calendarSubscribe?: boolean;
+  username?: string;
   provider: 'gemini' | 'openai' | 'none';
   geminiModel: string;
   geminiThinking?: 'auto' | 'low' | 'medium' | 'high';
   openaiBaseUrl: string;
   openaiModel: string;
   keySet: { gemini: boolean; openai: boolean };
+  personalKeySet?: { gemini: boolean; openai: boolean };
+  sharedAi?: { available: boolean; active: boolean; baseUrl: string; model: string; budgetCapUsd: number | null };
   budgetUsd: number;
+  effectiveBudgetUsd?: number;
   month: { calls: number; tokensIn: number; tokensOut: number; costUsd: number };
   prices: Record<string, { in: number; out: number }>;
   exportPath: string;
@@ -39,9 +45,12 @@ export interface ServerPatch {
   geminiModel?: string;
   geminiThinking?: 'auto' | 'low' | 'medium' | 'high';
   geminiKey?: string;
+  clearGeminiKey?: boolean;
   openaiBaseUrl?: string;
   openaiModel?: string;
   openaiKey?: string;
+  clearOpenaiKey?: boolean;
+  useSharedAi?: boolean;
   budgetUsd?: number;
   syncIntervalMin?: number;
   whitelist?: string[];
@@ -126,15 +135,15 @@ export function parseBackup(json: string): { data: AppData; doodles: Record<stri
   return { data: d as AppData, doodles: b.doodles && typeof b.doodles === 'object' ? b.doodles : {} };
 }
 
-// ---------------------------------------------------------------- local server (Express + SQLite)
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((body as any)?.error ?? `HTTP ${res.status}`);
-  return body as T;
-}
-
-export function serverBackend(): Backend {
+// ---------------------------------------------------------------- local / cloud server (Express + SQLite)
+export function serverBackend(opts?: { onUnauthorized?: () => void }): Backend {
+  async function api<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(path, { ...init, credentials: 'same-origin', headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401 && opts?.onUnauthorized) opts.onUnauthorized();
+    if (!res.ok) throw new Error((body as any)?.error ?? `HTTP ${res.status}`);
+    return body as T;
+  }
   let rev = 0;
   const track = <T extends { rev?: number }>(r: T) => {
     if (typeof r.rev === 'number') rev = r.rev;
@@ -167,11 +176,13 @@ export function serverBackend(): Backend {
     },
     exportIcs: async () => {
       const r = await api<{ server: ServerInfo }>('/api/server');
-      const res = await fetch(r.server.exportPath);
+      const res = await fetch(r.server.exportPath, { credentials: 'same-origin' });
+      if (res.status === 401 && opts?.onUnauthorized) opts.onUnauthorized();
       return res.text();
     },
     backup: async () => {
-      const res = await fetch('/api/backup');
+      const res = await fetch('/api/backup', { credentials: 'same-origin' });
+      if (res.status === 401 && opts?.onUnauthorized) opts.onUnauthorized();
       return res.text();
     },
     async restore(json) {

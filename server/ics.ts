@@ -21,8 +21,27 @@ export function normalizeIcsUrl(url: string): string {
   return u;
 }
 
+function isPrivateHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (/^(127\.|10\.|169\.254\.|192\.168\.|0\.)/.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (/^(fc|fd|fe80)/i.test(h)) return true;
+  return false;
+}
+
 export function isValidSubscriptionUrl(url: string): boolean {
-  return /^(https?|webcals?):\/\/[^\s]+$/i.test(url.trim()) || /^demo:\/\//.test(url);
+  const u = url.trim();
+  if (/^demo:\/\//.test(u)) return true;
+  if (!/^(https?|webcals?):\/\/[^\s]+$/i.test(u)) return false;
+  try {
+    const parsed = new URL(normalizeIcsUrl(u));
+    const multi = process.env.CLASSFLOW_MULTIUSER === '1' || process.env.CLASSFLOW_MULTIUSER === 'true';
+    if (multi && isPrivateHost(parsed.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function fetchIcsText(url: string, demoProvider?: (url: string) => string | null): Promise<string> {

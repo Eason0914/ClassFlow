@@ -52,6 +52,8 @@ export function defaultConfig(): ServerConfig {
       'gemini-4-hydrogen': { in: 0.5, out: 3.0 },
       'gemini-3.5-flash-lite': { in: 0.1, out: 0.4 },
       'gpt-4.1-mini': { in: 0.4, out: 1.6 },
+      'deepseek-chat': { in: 0.28, out: 0.42 },
+      'deepseek-reasoner': { in: 0.55, out: 2.19 },
     },
     exportToken: crypto.randomBytes(18).toString('base64url'),
     syncIntervalMin: 60,
@@ -59,11 +61,29 @@ export function defaultConfig(): ServerConfig {
   };
 }
 
+export function cloudDefaultConfig(): ServerConfig {
+  const d = defaultConfig();
+  const providerEnv = process.env.CLASSFLOW_DEFAULT_PROVIDER;
+  const provider = providerEnv === 'gemini' || providerEnv === 'openai' || providerEnv === 'none' ? providerEnv : 'openai';
+  const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.deepseek.com/v1').trim();
+  const model = (process.env.OPENAI_MODEL || 'deepseek-chat').trim();
+  const budgetCap = Number(process.env.CLASSFLOW_SHARED_BUDGET_USD);
+  return {
+    ...d,
+    provider,
+    openaiBaseUrl: baseUrl,
+    openaiModel: model,
+    budgetUsd: Number.isFinite(budgetCap) && budgetCap >= 0 ? budgetCap : 2,
+  };
+}
+
 export class Store {
   db: DatabaseSync;
   rev = 0;
+  private makeDefaultConfig: () => ServerConfig;
 
-  constructor(file: string) {
+  constructor(file: string, makeDefaultConfig: () => ServerConfig = defaultConfig) {
+    this.makeDefaultConfig = makeDefaultConfig;
     if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     if (file !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
@@ -116,7 +136,7 @@ export class Store {
   }
 
   config(): ServerConfig {
-    const d = defaultConfig();
+    const d = this.makeDefaultConfig();
     const c = this.get<Partial<ServerConfig>>('config');
     if (!c) {
       this.put('config', d);

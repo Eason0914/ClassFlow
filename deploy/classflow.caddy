@@ -1,0 +1,8 @@
+classflow.asia {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3460
+}
+
+www.classflow.asia {
+	redir https://classflow.asia{uri} permanent
+}

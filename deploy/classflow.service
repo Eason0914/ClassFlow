@@ -1,0 +1,24 @@
+[Unit]
+Description=ClassFlow Cloud (Multi-user Student Planner)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=classflow
+Group=classflow
+WorkingDirectory=/opt/classflow/current
+EnvironmentFile=/opt/classflow/.env
+ExecStart=/usr/bin/node --max-old-space-size=128 /opt/classflow/current/server.cjs
+Restart=on-failure
+RestartSec=3
+MemoryHigh=160M
+MemoryMax=224M
+CPUQuota=100%
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

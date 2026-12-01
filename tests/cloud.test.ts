@@ -1,0 +1,183 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { createCloudApp } from '../server/app.ts';
+import { AuthStore, backupCloudData, RateLimiter, UserWorkspacePool } from '../server/auth.ts';
+import { resolveAiTarget } from '../server/ai.ts';
+import { cloudDefaultConfig, Store } from '../server/store.ts';
+import { isValidSubscriptionUrl } from '../server/ics.ts';
+import { MON } from './helpers.ts';
+
+function setupCloud(opts: { inviteCode?: string; maxUsers?: number; maxHits?: number } = {}) {
+  const auth = new AuthStore(':memory:', 'test-session-secret');
+  const pool = new UserWorkspacePool(':memory:', { clock: MON, defaultConfig: cloudDefaultConfig });
+  const { app } = createCloudApp({
+    auth,
+    pool,
+    inviteCode: opts.inviteCode ?? 'INVITE-2026',
+    maxUsers: opts.maxUsers ?? 5,
+    rateLimiter: new RateLimiter(opts.maxHits ?? 50, 60_000),
+  });
+  return { app, auth, pool };
+}
+
+const savedEnv = { ...process.env };
+afterEach(() => {
+  for (const k of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'CLASSFLOW_SHARED_BUDGET_USD', 'CLASSFLOW_MULTIUSER']) {
+    if (savedEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = savedEnv[k];
+  }
+});
+
+describe('cloud multi-user auth, isolation & security', () => {
+  it('blocks unauthenticated API access while exposing /api/health and /api/auth/me', async () => {
+    const { app } = setupCloud();
+    const h = await request(app).get('/api/health').expect(200);
+    expect(h.body).toEqual({ ok: true, mode: 'cloud', users: 0 });
+    const me = await request(app).get('/api/auth/me').expect(200);
+    expect(me.body).toEqual({ authRequired: true, user: null });
+
+    await request(app).get('/api/state').expect(401);
+    await request(app).post('/api/chat').send({ text: '今晚背单词' }).expect(401);
+    await request(app).get('/api/backup').expect(401);
+    await request(app).get('/api/calendar/export.ics').expect(401);
+  });
+
+  it('enforces invite code, max user cap, and complete per-user SQLite isolation', async () => {
+    const { app } = setupCloud({ inviteCode: 'SECRET-CODE', maxUsers: 2 });
+
+    await request(app).post('/api/auth/register').send({ inviteCode: 'WRONG', username: 'Alice', password: 'password123' }).expect(403);
+
+    const alice = request.agent(app);
+    const r1 = await alice.post('/api/auth/register').send({ inviteCode: 'SECRET-CODE', username: 'Alice', password: 'password123' }).expect(201);
+    expect(r1.body.user.username).toBe('Alice');
+
+    // Alice adds a private task and doodle
+    await alice.post('/api/chat').send({ text: '周五前写 Alice 专属物理论文 2 小时' }).expect(200);
+    await alice.put('/api/doodles').send({ key: 'riso-2026-11-30', strokes: [{ c: '#ff48b0', w: 5, s: 1, p: [0.1, 0.1] }] }).expect(200);
+
+    // Second user registers with a Chinese nickname
+    const ming = request.agent(app);
+    const r2 = await ming.post('/api/auth/register').send({ inviteCode: 'SECRET-CODE', username: '小明', password: 'password456' }).expect(201);
+    expect(r2.body.user.username).toBe('小明');
+
+    // Third user blocked by maxUsers = 2
+    await request(app).post('/api/auth/register').send({ inviteCode: 'SECRET-CODE', username: 'Third', password: 'password789' }).expect(403);
+
+    // Verify Alice's task and doodle do NOT exist in 小明's workspace
+    const aliceState = (await alice.get('/api/state').expect(200)).body;
+    const mingState = (await ming.get('/api/state').expect(200)).body;
+    expect(aliceState.data.tasks.some((t: any) => t.title.includes('Alice 专属物理论文'))).toBe(true);
+    expect(mingState.data.tasks.some((t: any) => t.title.includes('Alice 专属物理论文'))).toBe(false);
+    expect(aliceState.doodles['riso-2026-11-30']).toHaveLength(1);
+    expect(mingState.doodles['riso-2026-11-30']).toBeUndefined();
+
+    // WeChat webhook is disabled; authenticated .ics download works
+    await alice.post('/api/wechat/webhook').set('x-classflow-secret', 'x').send({ sender: 'a', text: 'b' }).expect(404);
+    expect(aliceState.server.cloud).toBe(true);
+    expect(aliceState.server.wechatEnabled).toBe(false);
+    expect(aliceState.server.calendarSubscribe).toBe(false);
+    const ics = await alice.get('/api/calendar/export.ics').expect(200);
+    expect(ics.text).toContain('BEGIN:VCALENDAR');
+  });
+
+  it('revokes old sessions on password change and supports logout/login', async () => {
+    const { app } = setupCloud();
+    const device1 = request.agent(app);
+    const device2 = request.agent(app);
+
+    await device1.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'Eason', password: 'oldpassword' }).expect(201);
+    await device2.post('/api/auth/login').send({ username: 'eason', password: 'oldpassword' }).expect(200);
+    await device2.get('/api/rev').expect(200);
+
+    // Change password on device 1 -> device 2's cookie must be rejected
+    await device1.post('/api/auth/password').send({ oldPassword: 'wrong', newPassword: 'newpassword' }).expect(400);
+    await device1.post('/api/auth/password').send({ oldPassword: 'oldpassword', newPassword: 'newpassword' }).expect(200);
+    await device1.get('/api/rev').expect(200);
+    await device2.get('/api/rev').expect(401);
+
+    // Logout clears session
+    await device1.post('/api/auth/logout').expect(200);
+    await device1.get('/api/rev').expect(401);
+  });
+
+  it('rate-limits brute force login attempts', async () => {
+    const { app } = setupCloud({ maxHits: 3 });
+    await request(app).post('/api/auth/login').send({ username: 'nobody', password: '1' }).expect(401);
+    await request(app).post('/api/auth/login').send({ username: 'nobody', password: '2' }).expect(401);
+    await request(app).post('/api/auth/login').send({ username: 'nobody', password: '3' }).expect(401);
+    await request(app).post('/api/auth/login').send({ username: 'nobody', password: '4' }).expect(429);
+  });
+
+  it('enforces shared DeepSeek budget cap and prevents shared API key exfiltration to custom base URLs', async () => {
+    process.env.CLASSFLOW_MULTIUSER = '1';
+    process.env.OPENAI_API_KEY = 'sk-server-shared-secret';
+    process.env.OPENAI_BASE_URL = 'https://api.deepseek.com/v1';
+    process.env.OPENAI_MODEL = 'deepseek-chat';
+    process.env.CLASSFLOW_SHARED_BUDGET_USD = '2';
+
+    const { app } = setupCloud();
+    const agent = request.agent(app);
+    await agent.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'Bob', password: 'password123' }).expect(201);
+
+    // Even if user attempts to raise budget to $999, effectiveBudgetUsd stays capped at $2 on shared key
+    const r1 = await agent.put('/api/server').send({ budgetUsd: 999, openaiModel: 'deepseek-reasoner' }).expect(200);
+    expect(r1.body.server.sharedAi.active).toBe(true);
+    expect(r1.body.server.effectiveBudgetUsd).toBe(2);
+    expect(r1.body.server.openaiModel).toBe('deepseek-chat');
+
+    // If user points openaiBaseUrl to a custom server without setting their own key, server key MUST NOT be used
+    const cfg = cloudDefaultConfig();
+    cfg.openaiBaseUrl = 'https://evil.example/v1';
+    cfg.openaiKey = '';
+    const evilResolved = resolveAiTarget(cfg);
+    expect(evilResolved.key).toBe('');
+    expect(evilResolved.usingSharedKey).toBe(false);
+
+    // If user provides their own key, custom URL & budget unlock
+    const r2 = await agent.put('/api/server').send({ openaiBaseUrl: 'https://openrouter.ai/api/v1', openaiModel: 'openai/gpt-4.1-mini', openaiKey: 'sk-user-own', budgetUsd: 15 }).expect(200);
+    expect(r2.body.server.sharedAi.active).toBe(false);
+    expect(r2.body.server.personalKeySet.openai).toBe(true);
+    expect(r2.body.server.effectiveBudgetUsd).toBe(15);
+
+    // One-click revert to shared DeepSeek
+    const r3 = await agent.put('/api/server').send({ useSharedAi: true }).expect(200);
+    expect(r3.body.server.sharedAi.active).toBe(true);
+    expect(r3.body.server.personalKeySet.openai).toBe(false);
+    expect(r3.body.server.effectiveBudgetUsd).toBe(2);
+
+    // Blocks private SSRF URLs in cloud mode
+    expect(isValidSubscriptionUrl('http://127.0.0.1:3000/secret')).toBe(false);
+    expect(isValidSubscriptionUrl('http://169.254.169.254/latest/meta-data')).toBe(false);
+    expect(isValidSubscriptionUrl('webcal://school.managebac.cn/student/calendar/test.ics')).toBe(true);
+  });
+
+  it('hot-backups auth.db and user SQLite files with VACUUM INTO and prunes old snapshots', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-backup-'));
+    try {
+      const dataDir = path.join(tmp, 'data');
+      const backupDir = path.join(tmp, 'backups');
+      const auth = new AuthStore(path.join(dataDir, 'auth.db'), 'secret');
+      const user = auth.register('TestUser', 'password123');
+      const userStore = new Store(path.join(dataDir, 'users', `${user.id}.db`), cloudDefaultConfig);
+      userStore.saveConfig(userStore.config());
+
+      // Seed an old snapshot directory that should be pruned
+      fs.mkdirSync(path.join(backupDir, '2020-01-01'), { recursive: true });
+
+      const res = backupCloudData(dataDir, backupDir, 14);
+      expect(res.files).toContain('auth.db');
+      expect(res.files).toContain(path.join('users', `${user.id}.db`));
+      expect(res.pruned).toContain('2020-01-01');
+      expect(fs.existsSync(path.join(res.snapshotDir, 'auth.db'))).toBe(true);
+      expect(fs.existsSync(path.join(backupDir, '2020-01-01'))).toBe(false);
+
+      userStore.db.close();
+      auth.db.close();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

@@ -7,7 +7,13 @@ import { CRAYON, Wax } from './bits.tsx';
 import { shortName } from '../pages/Grades.tsx';
 import { uid, WEEKDAY_ZH } from '../../../server/time.ts';
 
-type Tab = 'subs' | 'courses' | 'routine' | 'ai' | 'wechat' | 'data';
+type Tab = 'subs' | 'courses' | 'routine' | 'ai' | 'wechat' | 'data' | 'account';
+
+export interface AuthControls {
+  username: string;
+  changePassword: (oldPassword: string, newPassword: string) => Promise<string | null>;
+  logout: () => Promise<void>;
+}
 
 export interface SettingsActions {
   updateSettings: (s: AppSettings) => void;
@@ -30,19 +36,26 @@ export interface SettingsActions {
 export interface ServerControls {
   info: {
     desktop?: boolean;
+    cloud?: boolean;
     wechatEnabled?: boolean;
+    calendarSubscribe?: boolean;
+    username?: string;
     provider: 'gemini' | 'openai' | 'none';
     geminiModel: string;
     geminiThinking?: 'auto' | 'low' | 'medium' | 'high';
     openaiBaseUrl: string;
     openaiModel: string;
     keySet: { gemini: boolean; openai: boolean };
+    personalKeySet?: { gemini: boolean; openai: boolean };
+    sharedAi?: { available: boolean; active: boolean; baseUrl: string; model: string; budgetCapUsd: number | null };
     budgetUsd: number;
+    effectiveBudgetUsd?: number;
     month: { calls: number; tokensIn: number; tokensOut: number; costUsd: number };
     exportPath: string;
     syncIntervalMin: number;
     wechat: { secret: string; whitelist: string[]; webhookPath: string };
   };
+  auth?: AuthControls;
   addSubscription: (name: string, kind: Subscription['kind'], url: string) => Promise<string | null>;
   syncAll: () => Promise<string | null>;
   save: (patch: Record<string, unknown>) => Promise<void>;
@@ -70,7 +83,12 @@ export function SettingsModal({ data, persistMode, aiAvailable, onClose, act, in
     ['ai', 'AI 解析与额度'],
     ['wechat', '微信桥接'],
     ['data', '日历导出 & 数据'],
-  ] as [Tab, string][]).filter(([k]) => k !== 'wechat' || server?.info.wechatEnabled !== false);
+    ['account', '账号'],
+  ] as [Tab, string][]).filter(([k]) => {
+    if (k === 'wechat') return server?.info.wechatEnabled !== false;
+    if (k === 'account') return !!server?.auth;
+    return true;
+  });
   return (
     <Card title="设置" onClose={onClose} wide>
       <div className="ctabs" role="tablist">
@@ -86,6 +104,7 @@ export function SettingsModal({ data, persistMode, aiAvailable, onClose, act, in
       {tab === 'ai' && (server ? <ServerAiTab data={data} act={act} server={server} /> : <AiTab data={data} act={act} aiAvailable={aiAvailable} />)}
       {tab === 'wechat' && <WechatTab s={S} act={act} server={server} />}
       {tab === 'data' && <DataTab data={data} act={act} persistMode={persistMode} server={server} />}
+      {tab === 'account' && server?.auth && <AccountTab auth={server.auth} />}
     </Card>
   );
 }
@@ -384,7 +403,9 @@ function ServerAiTab({ data, act, server }: { data: AppData; act: SettingsAction
   const S = data.settings;
   const [f, setF] = useState({ provider: i.provider, geminiModel: i.geminiModel, geminiThinking: i.geminiThinking ?? 'low', geminiKey: '', openaiBaseUrl: i.openaiBaseUrl, openaiModel: i.openaiModel, openaiKey: '', budgetUsd: String(i.budgetUsd) });
   const [msg, setMsg] = useState<string | null>(null);
-  const pct = Math.min(100, (i.month.costUsd / Math.max(0.01, i.budgetUsd)) * 100);
+  const effectiveBudget = i.effectiveBudgetUsd ?? i.budgetUsd;
+  const pct = Math.min(100, (i.month.costUsd / Math.max(0.01, effectiveBudget)) * 100);
+  const hasPersonalKey = !!(i.personalKeySet?.gemini || i.personalKeySet?.openai);
   return (
     <section>
       <h5>本月额度（{new Date().getFullYear()}-{String(new Date().getMonth() + 1).padStart(2, '0')}）</h5>
@@ -392,8 +413,13 @@ function ServerAiTab({ data, act, server }: { data: AppData; act: SettingsAction
         <Wax color={pct > 85 ? CRAYON.P0 : CRAYON.P2} style={{ ['--w' as any]: `${pct}%` }} />
       </div>
       <div className="note">
-        ${i.month.costUsd.toFixed(4)} / ${i.budgetUsd.toFixed(2)} · {i.month.calls} 次调用 · {(i.month.tokensIn / 1000).toFixed(1)}k 输入 + {(i.month.tokensOut / 1000).toFixed(1)}k 输出 token（按设置里的单价估算，以账单为准）· 花完预算后自动切到本地规则
+        ${i.month.costUsd.toFixed(4)} / ${effectiveBudget.toFixed(2)} · {i.month.calls} 次调用 · {(i.month.tokensIn / 1000).toFixed(1)}k 输入 + {(i.month.tokensOut / 1000).toFixed(1)}k 输出 token（按设置里的单价估算，以账单为准）· 花完预算后自动切到本地规则
       </div>
+      {i.cloud && i.sharedAi?.active && (
+        <div className="note">
+          ✓ 当前正在使用站点共享的 <strong>{i.sharedAi.model}</strong>（每人每月硬性上限 ${(i.sharedAi.budgetCapUsd ?? effectiveBudget).toFixed(2)}）。如需自定义模型、接口或更高额度，在下方填入你自己的 API Key 即可。
+        </div>
+      )}
       <div className="frow" style={{ marginTop: 8 }}>
         <label className="field" style={{ flex: '0 1 170px' }}>
           解析方式
@@ -465,11 +491,24 @@ function ServerAiTab({ data, act, server }: { data: AppData; act: SettingsAction
             await server.save(patch);
             act.updateSettings({ ...S, ai: { ...S.ai, mode: f.provider === 'none' ? 'rules' : 'claude' } });
             setF({ ...f, geminiKey: '', openaiKey: '' });
-            setMsg('✓ 已保存。Key 只存在本机的 SQLite 里，不会返回给页面。');
+            setMsg(i.cloud ? '✓ 已保存。Key 只存在你的云端隔离数据库里，不会返回给页面。' : '✓ 已保存。Key 只存在本机的 SQLite 里，不会返回给页面。');
           }}
         >
           保存
         </button>
+        {i.cloud && i.sharedAi?.available && (hasPersonalKey || !i.sharedAi.active) && (
+          <button
+            className="btn-ink"
+            onClick={async () => {
+              await server.save({ useSharedAi: true });
+              act.updateSettings({ ...S, ai: { ...S.ai, mode: 'claude' } });
+              setF({ ...f, provider: 'openai', openaiBaseUrl: i.sharedAi!.baseUrl, openaiModel: i.sharedAi!.model, openaiKey: '', geminiKey: '', budgetUsd: String(i.sharedAi!.budgetCapUsd ?? 2) });
+              setMsg(`✓ 已恢复使用站点共享 ${i.sharedAi!.model}`);
+            }}
+          >
+            恢复站点共享 {i.sharedAi.model}
+          </button>
+        )}
       </div>
       {msg && <div className="note">{msg}</div>}
       <p className="note">每条消息只做 1 次结构化 JSON 调用，只带未来 7 天去重后的课程 / DDL 摘要和待办列表；模型只负责理解你说了什么，时间块全部由本地确定性排程算法计算。没填 Key 时用本地中英文规则引擎，功能照常。</p>
@@ -575,28 +614,39 @@ function DataTab({ data, act, persistMode, server }: { data: AppData; act: Setti
   };
   return (
     <section>
-      <h5>订阅到 Apple / Google 日历</h5>
+      <h5>{server?.info.calendarSubscribe === false ? '导出到 Apple / Google 日历' : '订阅到 Apple / Google 日历'}</h5>
       {server ? (
-        <>
-          <p className="note">
-            导出内容 = AI 排好的任务块（每块提前 15 分钟 VALARM 提醒）+ 校外课（每周 RRULE）+ 临时加课。iPhone：设置 → 日历 → 账户 → 添加已订阅的日历；Mac 日历：文件 → 新建日历订阅；Google Calendar：添加日历 → 通过网址。手机要订阅时，把 localhost 换成电脑的局域网 IP 或你部署的域名。
-          </p>
-          <label className="field">
-            订阅地址（带私密 token，别公开分享）
-            <input id="exp-url" readOnly value={subUrl} className="mono" onFocus={(e) => e.target.select()} />
-          </label>
-          <div className="actions">
-            <button className="btn-ink solid" onClick={() => copy(subUrl, '✓ 订阅地址已复制')}>
-              复制订阅地址
-            </button>
-            <a className="btn-ink" href={server.info.exportPath} download="classflow.ics" style={{ textDecoration: 'none' }}>
-              下载 .ics
-            </a>
-            <button className="btn-ink" onClick={() => server.save({ rotateExportToken: true }).then(() => setMsg('✓ 已换新 token，旧订阅地址失效'))}>
-              重新生成 token
-            </button>
-          </div>
-        </>
+        server.info.calendarSubscribe === false ? (
+          <>
+            <p className="note">导出内容 = AI 排好的任务块（每块提前 15 分钟 VALARM 提醒）+ 校外课（每周 RRULE）+ 临时加课。下载 .ics 文件后双击即可导入手机或电脑日历。</p>
+            <div className="actions">
+              <a className="btn-ink solid" href={server.info.exportPath} download="classflow.ics" style={{ textDecoration: 'none' }}>
+                下载 .ics
+              </a>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="note">
+              导出内容 = AI 排好的任务块（每块提前 15 分钟 VALARM 提醒）+ 校外课（每周 RRULE）+ 临时加课。iPhone：设置 → 日历 → 账户 → 添加已订阅的日历；Mac 日历：文件 → 新建日历订阅；Google Calendar：添加日历 → 通过网址。手机要订阅时，把 localhost 换成电脑的局域网 IP 或你部署的域名。
+            </p>
+            <label className="field">
+              订阅地址（带私密 token，别公开分享）
+              <input id="exp-url" readOnly value={subUrl} className="mono" onFocus={(e) => e.target.select()} />
+            </label>
+            <div className="actions">
+              <button className="btn-ink solid" onClick={() => copy(subUrl, '✓ 订阅地址已复制')}>
+                复制订阅地址
+              </button>
+              <a className="btn-ink" href={server.info.exportPath} download="classflow.ics" style={{ textDecoration: 'none' }}>
+                下载 .ics
+              </a>
+              <button className="btn-ink" onClick={() => server.save({ rotateExportToken: true }).then(() => setMsg('✓ 已换新 token，旧订阅地址失效'))}>
+                重新生成 token
+              </button>
+            </div>
+          </>
+        )
       ) : (
         <>
           <p className="note">
@@ -675,7 +725,17 @@ function DataTab({ data, act, persistMode, server }: { data: AppData; act: Setti
       )}
       <h5 style={{ marginTop: 16 }}>数据</h5>
       <p className="note">
-        {persistMode === 'server' ? (server?.info.desktop ? '数据保存在这台电脑上的单文件 SQLite 里（%APPDATA%\\ClassFlow\\classflow.db）。' : '数据保存在本机的单文件 SQLite（data/classflow.db）里。') : persistMode === 'db' ? '你的数据保存在这个 artifact 的私有空间里（只有你自己能看到），换设备登录同一账号也在。' : persistMode === 'local' ? '你的数据保存在这个浏览器里。' : '当前环境无法保存，刷新后会回到演示数据。'}
+        {persistMode === 'server'
+          ? server?.info.cloud
+            ? '你的数据保存在云端独立的个人 SQLite 空间里（与其他同学完全隔离），服务器每日自动备份，也建议偶尔点上方「导出备份」存一份。'
+            : server?.info.desktop
+              ? '数据保存在这台电脑上的单文件 SQLite 里（%APPDATA%\\ClassFlow\\classflow.db）。'
+              : '数据保存在本机的单文件 SQLite（data/classflow.db）里。'
+          : persistMode === 'db'
+            ? '你的数据保存在这个 artifact 的私有空间里（只有你自己能看到），换设备登录同一账号也在。'
+            : persistMode === 'local'
+              ? '你的数据保存在这个浏览器里。'
+              : '当前环境无法保存，刷新后会回到演示数据。'}
         {data.demo ? ' 现在是演示数据。' : ''}
       </p>
       <div className="actions">
@@ -710,6 +770,64 @@ function DataTab({ data, act, persistMode, server }: { data: AppData; act: Setti
           </>
         )}
       </div>
+    </section>
+  );
+}
+
+function AccountTab({ auth }: { auth: AuthControls }) {
+  const [oldPw, setOldPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [newPw2, setNewPw2] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (newPw.length < 6) return setMsg('⚠️ 新密码至少需要 6 位');
+    if (newPw !== newPw2) return setMsg('⚠️ 两次输入的新密码不一致');
+    setBusy(true);
+    setMsg(null);
+    const err = await auth.changePassword(oldPw, newPw);
+    setBusy(false);
+    if (err) {
+      setMsg(`⚠️ ${err}`);
+    } else {
+      setOldPw('');
+      setNewPw('');
+      setNewPw2('');
+      setMsg('✓ 密码已更新，其他设备上的旧登录态已自动失效');
+    }
+  };
+
+  return (
+    <section>
+      <h5>当前账号</h5>
+      <div className="note" style={{ marginTop: 0 }}>
+        已登录为 <strong>{auth.username}</strong> · 你的课表、任务、成绩和 AI 额度都保存在独立空间里，不会与其他同学混淆。
+      </div>
+      <h5 style={{ marginTop: 14 }}>修改密码</h5>
+      <div className="frow">
+        <label className="field">
+          原密码
+          <input id="acc-oldpw" type="password" autoComplete="current-password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} />
+        </label>
+        <label className="field">
+          新密码（至少 6 位）
+          <input id="acc-newpw" type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+        </label>
+        <label className="field">
+          确认新密码
+          <input id="acc-newpw2" type="password" autoComplete="new-password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} />
+        </label>
+      </div>
+      <div className="actions">
+        <button className="btn-ink solid" disabled={busy || !oldPw || !newPw} onClick={() => void submit()}>
+          {busy ? '保存中…' : '更新密码'}
+        </button>
+        <button className="btn-ink red" onClick={() => void auth.logout()}>
+          退出登录
+        </button>
+      </div>
+      {msg && <div className="note">{msg}</div>}
     </section>
   );
 }

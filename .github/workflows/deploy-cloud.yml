@@ -1,0 +1,60 @@
+name: Deploy ClassFlow Cloud to ECS
+
+on:
+  push:
+    branches: [cloud]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-classflow-cloud
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout cloud branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (skip Electron binary)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci --no-audit --no-fund
+
+      - name: Run unit tests & typecheck
+        run: |
+          npm test
+          npm run typecheck
+
+      - name: Build lightweight single-file server + web bundle
+        run: npm run build:cloud
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.ECS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "${{ secrets.ECS_PORT || '22' }}" -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Upload bundle to ECS (zero node_modules)
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key -p ${{ secrets.ECS_PORT || '22' }} -o StrictHostKeyChecking=yes" \
+            dist-server/ \
+            "${{ secrets.ECS_USER || 'classflow' }}@${{ secrets.ECS_HOST }}:/opt/classflow/current/"
+
+      - name: Restart service & verify health
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "${{ secrets.ECS_PORT || '22' }}" -o StrictHostKeyChecking=yes \
+            "${{ secrets.ECS_USER || 'classflow' }}@${{ secrets.ECS_HOST }}" \
+            'sudo /usr/bin/systemctl restart classflow.service && \
+             for i in 1 2 3 4 5 6 7 8 9 10; do
+               if curl -sf http://127.0.0.1:3460/api/health; then echo ""; exit 0; fi
+               sleep 1
+             done; exit 1'

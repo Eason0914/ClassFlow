@@ -9,6 +9,8 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "vite",
     "build": "vite build",
+    "build:server": "node server/build.mjs",
+    "build:cloud": "npm run build && npm run build:server",
     "start": "npm run build && tsx server/index.ts",
     "serve": "tsx server/index.ts",
     "test": "vitest run",

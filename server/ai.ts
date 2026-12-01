@@ -12,14 +12,71 @@ export interface AiCall {
   provider: 'gemini' | 'openai';
 }
 
+export interface ResolvedAi {
+  provider: 'gemini' | 'openai' | 'none';
+  key: string;
+  usingSharedKey: boolean;
+  baseUrl: string;
+  model: string;
+  effectiveBudgetUsd: number;
+  sharedBudgetCapUsd: number | null;
+}
+
+export function sharedOpenAiBase(): string {
+  return (process.env.OPENAI_BASE_URL || 'https://api.deepseek.com/v1').trim().replace(/\/$/, '');
+}
+
+export function sharedOpenAiModel(): string {
+  return (process.env.OPENAI_MODEL || 'deepseek-chat').trim();
+}
+
+export function sharedBudgetCap(): number | null {
+  const raw = process.env.CLASSFLOW_SHARED_BUDGET_USD;
+  if (raw == null || raw.trim() === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function resolveAiTarget(cfg: ServerConfig): ResolvedAi {
+  const cap = sharedBudgetCap();
+  if (cfg.provider === 'none') {
+    return { provider: 'none', key: '', usingSharedKey: false, baseUrl: '', model: '', effectiveBudgetUsd: cfg.budgetUsd, sharedBudgetCapUsd: cap };
+  }
+  if (cfg.provider === 'gemini') {
+    if (cfg.geminiKey) {
+      return { provider: 'gemini', key: cfg.geminiKey, usingSharedKey: false, baseUrl: '', model: cfg.geminiModel, effectiveBudgetUsd: cfg.budgetUsd, sharedBudgetCapUsd: cap };
+    }
+    const shared = (process.env.GEMINI_API_KEY || '').trim();
+    if (shared) {
+      const effectiveBudgetUsd = cap != null ? Math.min(cfg.budgetUsd, cap) : cfg.budgetUsd;
+      return { provider: 'gemini', key: shared, usingSharedKey: true, baseUrl: '', model: cfg.geminiModel, effectiveBudgetUsd, sharedBudgetCapUsd: cap };
+    }
+    return { provider: 'gemini', key: '', usingSharedKey: false, baseUrl: '', model: cfg.geminiModel, effectiveBudgetUsd: cfg.budgetUsd, sharedBudgetCapUsd: cap };
+  }
+  // OpenAI-compatible provider
+  if (cfg.openaiKey) {
+    return { provider: 'openai', key: cfg.openaiKey, usingSharedKey: false, baseUrl: cfg.openaiBaseUrl, model: cfg.openaiModel, effectiveBudgetUsd: cfg.budgetUsd, sharedBudgetCapUsd: cap };
+  }
+  const shared = (process.env.OPENAI_API_KEY || '').trim();
+  const allowedBase = sharedOpenAiBase();
+  const userBase = cfg.openaiBaseUrl.trim().replace(/\/$/, '');
+  // Security: never send the server's shared API key to an arbitrary user-supplied base URL.
+  if (shared && userBase === allowedBase) {
+    const effectiveBudgetUsd = cap != null ? Math.min(cfg.budgetUsd, cap) : cfg.budgetUsd;
+    const lockModel = process.env.CLASSFLOW_MULTIUSER === '1' || process.env.CLASSFLOW_MULTIUSER === 'true';
+    const model = lockModel ? sharedOpenAiModel() : cfg.openaiModel;
+    return { provider: 'openai', key: shared, usingSharedKey: true, baseUrl: allowedBase, model, effectiveBudgetUsd, sharedBudgetCapUsd: cap };
+  }
+  return { provider: 'openai', key: '', usingSharedKey: false, baseUrl: cfg.openaiBaseUrl, model: cfg.openaiModel, effectiveBudgetUsd: cfg.budgetUsd, sharedBudgetCapUsd: cap };
+}
+
 export function apiKeyFor(cfg: ServerConfig): string {
-  if (cfg.provider === 'gemini') return cfg.geminiKey || process.env.GEMINI_API_KEY || '';
-  if (cfg.provider === 'openai') return cfg.openaiKey || process.env.OPENAI_API_KEY || '';
-  return '';
+  return resolveAiTarget(cfg).key;
 }
 
 export function modelFor(cfg: ServerConfig): string {
-  return cfg.provider === 'openai' ? cfg.openaiModel : cfg.geminiModel;
+  const r = resolveAiTarget(cfg);
+  return r.model || (cfg.provider === 'openai' ? cfg.openaiModel : cfg.geminiModel);
 }
 
 export function costOf(cfg: ServerConfig, model: string, tin: number, tout: number): number {
@@ -31,17 +88,19 @@ export function costOf(cfg: ServerConfig, model: string, tin: number, tout: numb
 export function makeAi(store: Store): { ai?: (text: string, ctx: string) => Promise<AiCall>; off?: string } {
   const cfg = store.config();
   if (cfg.provider === 'none') return { off: 'AI 已关闭，使用本地规则' };
-  const key = apiKeyFor(cfg);
-  if (!key) return { off: undefined }; // silently use rules until a key is configured
+  const target = resolveAiTarget(cfg);
+  if (!target.key) return { off: undefined }; // silently use rules until a key is configured
   const spent = store.monthUsage().costUsd;
-  if (spent >= cfg.budgetUsd) return { off: `本月 AI 预算 $${cfg.budgetUsd} 已用完（$${spent.toFixed(2)}），本条使用本地规则` };
-  const model = modelFor(cfg);
+  if (spent >= target.effectiveBudgetUsd) {
+    return { off: `本月 AI 预算 $${target.effectiveBudgetUsd.toFixed(2)} 已用完（$${spent.toFixed(2)}），本条使用本地规则` };
+  }
+  const model = target.model;
   return {
     ai: async (text, ctx) => {
       const prompt = `${AI_INSTRUCTIONS}\n\nContext (deduplicated, next 7 days):\n${ctx}\n\nMessage: ${JSON.stringify(text)}\nJSON:`;
-      const r = cfg.provider === 'gemini' ? await callGemini(key, model, prompt, cfg.geminiThinking) : await callOpenAI(cfg.openaiBaseUrl, key, model, prompt);
-      store.addUsage(cfg.provider, model, r.tokensIn, r.tokensOut, costOf(cfg, model, r.tokensIn, r.tokensOut));
-      return { ...r, provider: cfg.provider as 'gemini' | 'openai' };
+      const r = target.provider === 'gemini' ? await callGemini(target.key, model, prompt, cfg.geminiThinking) : await callOpenAI(target.baseUrl, target.key, model, prompt);
+      store.addUsage(target.provider, model, r.tokensIn, r.tokensOut, costOf(cfg, model, r.tokensIn, r.tokensOut));
+      return { ...r, provider: target.provider as 'gemini' | 'openai' };
     },
   };
 }

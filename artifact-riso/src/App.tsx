@@ -6,7 +6,7 @@ import { addDays, fmtDate, sameDay, startOfDay, startOfWeek } from '../../server
 import type { Backend, ServerInfo } from './backend.ts';
 import { DoodleLayer } from '../../artifact/src/components/Doodle.tsx';
 import { BlockModal, elapsedMin, EventModal, FocusCard, MoodModal, Toast, type FocusState } from '../../artifact/src/components/Modals.tsx';
-import { SettingsModal, type ServerControls, type SettingsActions } from '../../artifact/src/components/Settings.tsx';
+import { SettingsModal, type AuthControls, type ServerControls, type SettingsActions } from '../../artifact/src/components/Settings.tsx';
 import { pageTurn, setSound, stamp, tick } from '../../artifact/src/lib/sfx.ts';
 import { DayPoster, isoWeek, SidePanel, WeekStrip } from './schedule.tsx';
 import { GradeTiles, TimeReport } from './grades.tsx';
@@ -49,7 +49,7 @@ function useWide() {
   return w;
 }
 
-export function App({ backend }: { backend: Backend }) {
+export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }) {
   const vw = useWide();
   const [data, setData] = useState<AppData>(() => backend.initial());
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
@@ -249,6 +249,7 @@ export function App({ backend }: { backend: Backend }) {
     backend.server && serverInfo
       ? {
           info: serverInfo,
+          auth,
           addSubscription: async (name, kind, url) => {
             try {
               const r = await backend.server!.addSubscription(name, kind, url);
@@ -269,7 +270,9 @@ export function App({ backend }: { backend: Backend }) {
             }
           },
           save: async (patch) => {
-            setServerInfo(await backend.server!.saveSettings(patch));
+            const next = await backend.server!.saveSettings(patch);
+            setServerInfo(next);
+            setAiAvailable(next.provider !== 'none' && (next.provider === 'gemini' ? next.keySet.gemini : next.keySet.openai));
           },
         }
       : undefined;
@@ -403,7 +406,7 @@ export function App({ backend }: { backend: Backend }) {
           <div>
             <div className="issue">
               {data.demo && <span className="demo-flag">演示数据</span>}
-              {now.getFullYear()} · 第 {isoWeek(now)} 周 · {persistMode === 'server' ? '本机服务器 · SQLite' : persistMode === 'db' ? '已存到你的私人空间' : persistMode === 'local' ? '已存在本浏览器' : '未保存'}
+              {now.getFullYear()} · 第 {isoWeek(now)} 周 · {auth ? `${auth.username} · 云端独立空间` : persistMode === 'server' ? '本机服务器 · SQLite' : persistMode === 'db' ? '已存到你的私人空间' : persistMode === 'local' ? '已存在本浏览器' : '未保存'}
             </div>
             <div className="mast-tools" style={{ marginTop: 8 }}>
               <span className="markers" role="toolbar" aria-label="涂鸦马克笔">
@@ -426,6 +429,11 @@ export function App({ backend }: { backend: Backend }) {
               <button className={`tool${data.settings.sound ? ' on' : ''}`} onClick={() => void run({ t: 'sound', on: !data.settings.sound }, true)} aria-pressed={data.settings.sound}>
                 音效
               </button>
+              {auth && (
+                <button className="tool" onClick={() => void auth.logout()} title={`退出 ${auth.username}`}>
+                  退出
+                </button>
+              )}
             </div>
           </div>
         </header>
