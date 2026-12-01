@@ -554,29 +554,43 @@ async function callMultimodalAi(
 
 export async function parseTimetableWithAi(
   store: Store,
-  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string },
+  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string; selectedCourses?: string },
 ): Promise<{ courses: ParsedTimetableItem[]; notes: string[]; model: string }> {
   const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
   const rawText = String(input.text ?? '').trim();
+  const selectedCourses = String(input.selectedCourses ?? '').trim();
   const { cfg, target, model } = validateMediaAndBudget(store, images, rawText, 4, '请上传课表截图/PDF 或粘贴课表文本');
 
   const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
   const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
   const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, model, images, prompt, jsonMode);
 
-  // Attempt 1: Compact 2D grid schema (periods + day columns) — 65% shorter output & far better row-column alignment on complex timetables
+  const selectionRules = selectedCourses
+    ? [
+        `- IMPORTANT (MASTER GRADE / ELECTIVE TIMETABLE): This timetable may contain multiple parallel tracks/electives stacked inside one cell (e.g. AP Phy1 / AP PhyC-M / Phy C3 / Phy C4, or Boys PE / Girls PE, or 8+ electives in one slot).`,
+        `- The student ONLY takes these selected courses/tracks: [${selectedCourses}].`,
+        `- For ANY cell with multiple parallel options/tracks: ONLY output the option(s) matching the student's selected courses above, and OMIT all other parallel tracks!`,
+        `- For cells with only ONE shared/mandatory class (e.g. Class Meeting, Chinese, Assembly, Homeroom, Activities, House Time, Sports, PD, PH, Native History), KEEP it unless it conflicts with one of the student's selected courses.`,
+      ]
+    : [
+        `- If a single time cell contains multiple parallel elective/track options stacked together (e.g. AP Phy1 / AP PhyC-M / Phy C3 / Phy C4, or Girls PE / Boys PE), list each clearly readable option with the same period/time so the student can pick theirs in the UI.`,
+      ];
+
+  // Attempt 1: Compact 2D grid schema (periods + day columns) — handles BOTH orientations (weekdays as columns OR weekdays as rows like aSc Timetables)
   const gridPrompt = [
     `You extract a student's weekly school timetable (${curriculumLabel} curriculum) from the provided timetable image(s) and/or text.`,
-    `Step 1: Read the bell schedule / time column on the left into "periods": [{"p":"1","s":"08:00","e":"08:45"}, ...].`,
-    `Step 2: Scan each weekday column top-to-bottom ("1"=Mon, "2"=Tue, "3"=Wed, "4"=Thu, "5"=Fri, "6"=Sat, "0"=Sun) into "grid".`,
+    `First check the grid orientation: weekdays (Mon/Mo/周一 .. Fri/Fr/周五) can be EITHER columns across the top OR rows down the left side (like aSc Timetables where Mo/Tu/We/Th/Fr are rows and Period 1..10 are columns!). Read the axis headers carefully before mapping!`,
+    `Step 1: Read ALL period bell times into "periods": [{"p":"1","s":"08:00","e":"08:40"}, ...].`,
+    `Step 2: For each weekday ("1"=Mon/Mo, "2"=Tue/Tu, "3"=Wed/We, "4"=Thu/Th, "5"=Fri/Fr, "6"=Sat/Sa, "0"=Sun/Su), output that day's classes in "grid".`,
     `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
-    `{"periods":[{"p":"1","s":"08:00","e":"09:15"}],"grid":{"1":[{"p":"1","t":"AP Calculus BC","subj":"AP Calculus BC","r":"204"}]},"courses":[],"notes":[]}`,
+    `{"periods":[{"p":"1","s":"08:00","e":"08:40"}],"grid":{"1":[{"p":"1-2","t":"AP PhyC-M C2","subj":"AP Physics C","r":"413"}]},"courses":[],"notes":[]}`,
     `Rules:`,
-    `- For merged double-period classes use "p":"3-4". If a class has a custom time not in "periods", put "s":"HH:MM","e":"HH:MM" directly on that item (or put it in "courses").`,
-    `- Use 24-hour "HH:MM" times. Infer AM/PM naturally from school hours.`,
-    `- Keep titles concise; omit teacher bios/long descriptions. Never put unescaped quotes or newlines in JSON strings.`,
+    `- When a class spans two adjacent periods (e.g. Period 1 and Period 2 merged into one wide cell), use "p":"1-2" so its time runs from P1 start to P2 end. If a class has custom times not in "periods", put "s":"HH:MM","e":"HH:MM" directly.`,
+    `- Use 24-hour "HH:MM" times (e.g. 1:25 -> 13:25, 2:20 -> 14:20).`,
+    `- Keep titles concise (course name + section/class code like "AP PhyC-M C2", "preAP ENG1 C3", "PBL AI"); omit teacher names from "t" and put room numbers in "r". Never put unescaped quotes or newlines in JSON strings.`,
     `- Map "subj" to one of [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT'}] when clearly matching; otherwise use a clean concise subject name.`,
-    `- Skip empty cells, Free Period, Lunch, Break, Recess, 午休, 课间, 自习空堂. Set "k":"external" only for weekend/after-school tutoring (default school).`,
+    `- Skip empty cells, Free Period, Lunch, Lunch Time, Break, Recess, 午休, 课间. Set "k":"external" only for weekend/after-school tutoring (default school).`,
+    ...selectionRules,
     ...(rawText ? [`\nExtracted / pasted timetable text (use exact names & times from this when aligned with the image):\n${rawText.slice(0, 20000)}`] : []),
   ].join('\n');
 
@@ -599,13 +613,15 @@ export async function parseTimetableWithAi(
   // Attempt 2 (Automatic fallback): Plain pipe-separated lines — immune to complex JSON syntax/truncation failures
   if (!courses.length) {
     const fallbackPrompt = [
-      `Extract EVERY class from this weekly timetable (${curriculumLabel}) as plain lines, ONE class per line, with EXACT format:`,
-      `周一 | 08:00-09:15 | Course Name | Room`,
+      `Extract classes from this weekly timetable (${curriculumLabel}) as plain lines, ONE class per line, with EXACT format:`,
+      `周一 | 08:00-09:25 | Course Name | Room`,
+      `Note: Weekdays may be EITHER columns across the top OR rows down the left (Mo/Tu/We/Th/Fr rows × Period columns). Merge double-period cells into one start-end range.`,
       `Rules:`,
       `- First column must be one of: 周一, 周二, 周三, 周四, 周五, 周六, 周日.`,
-      `- Second column must be 24-hour start-end time like 08:00-09:15 (read from the row's time axis).`,
-      `- Third column: concise course name. Fourth column: room/location (leave blank if none).`,
-      `- Skip Lunch, Break, Free Period, 午休, 课间, empty cells. Output ONLY the lines, no markdown table header or explanation.`,
+      `- Second column must be 24-hour start-end time like 08:00-09:25.`,
+      `- Third column: concise course name (omit teacher name). Fourth column: room/location (blank if none).`,
+      ...(selectedCourses ? [`- ONLY keep the student's selected tracks [${selectedCourses}] from multi-option cells, plus mandatory single-option classes.`] : []),
+      `- Skip Lunch, Break, Free Period, 午休, 课间, empty cells. Output ONLY the lines, no markdown header or explanation.`,
       ...(rawText ? [`\nReference text:\n${rawText.slice(0, 15000)}`] : []),
     ].join('\n');
     const attempt2 = await invokeModel(fallbackPrompt, false);
@@ -623,7 +639,7 @@ export async function parseTimetableWithAi(
   }
 
   if (!courses.length) {
-    throw new Error('没能从课表里读出带时间段的课程：如果图片较密/字很小，建议把课表拆成 2 张局部截图一起上传，或在下方文本框直接粘贴教务系统文字课表');
+    throw new Error('没能从课表里读出带时间段的课程：如果是全年级走班总表，建议先在「我选的课」里填一下自己选的几门课再识别，或把大图拆成 2 张局部截图上传');
   }
   return { courses, notes, model };
 }
@@ -993,4 +1009,253 @@ export async function parseGradesWithAi(
     throw new Error('没能从中识别出带分数的成绩：请确认粘贴的 ManageBac 页面里包含已出分的分数（如 92%、18/20、A-），或在单科页选一下「默认科目」再试');
   }
   return { grades, notes, model };
+}
+
+// ---------------------------------------------------------------- Unified ManageBac Bundle Import (Grades + Tasks/Exams)
+export interface ParsedTaskItem {
+  title: string;
+  subject: string;
+  deadline: string; // YYYY-MM-DD or YYYY-MM-DD HH:MM
+  estimateMin: number;
+  kind: 'assignment' | 'exam';
+}
+
+const EXAM_TITLE_RE = /\b(exam|test|quiz|midterm|final|assessment|summative test|mock)\b|考试|月考|期中|期末|小测|测验|模考/i;
+const TAKEHOME_RE = /\b(homework|hw|worksheet|problem set|essay|lab report|project|presentation|reading|draft|paper|ia)\b|作业|报告|论文|练习|预习/i;
+
+export function normTaskDeadline(raw: unknown, defaultDate: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return defaultDate;
+  const datePart = normGradeDate(s, defaultDate);
+  const tm = /(\d{1,2})[:：](\d{2})(?:\s*(am|pm))?/i.exec(s);
+  if (tm) {
+    const hm = normHM(`${tm[1]}:${tm[2]}${tm[3] ?? ''}`);
+    if (hm) return `${datePart} ${hm}`;
+  }
+  return datePart;
+}
+
+export function normalizeParsedTasks(
+  raw: unknown,
+  opts: { defaultDate: string; defaultSubject?: string },
+): ParsedTaskItem[] {
+  const arr: any[] = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as any)?.tasks)
+      ? (raw as any).tasks
+      : Array.isArray((raw as any)?.assignments)
+        ? (raw as any).assignments
+        : [];
+  const defSubj = opts.defaultSubject?.trim() || '';
+  const seen = new Set<string>();
+  const out: ParsedTaskItem[] = [];
+
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const title = String((item as any).title ?? (item as any).t ?? (item as any).name ?? (item as any).task ?? '').trim().slice(0, 80);
+    if (!title) continue;
+    const rawSubj = String((item as any).subject ?? (item as any).subj ?? (item as any).course ?? '').trim();
+    const isGeneric = !rawSubj || /^(?:unknown|n\/a|none|course|class|subject|未指定|未知)$/i.test(rawSubj);
+    const subject = (isGeneric ? defSubj : rawSubj).slice(0, 80);
+    const deadline = normTaskDeadline((item as any).deadline ?? (item as any).dl ?? (item as any).due ?? (item as any).dueDate ?? (item as any).date, opts.defaultDate);
+    const rawKind = String((item as any).kind ?? (item as any).k ?? (item as any).type ?? '').trim().toLowerCase();
+    const kind: 'assignment' | 'exam' =
+      rawKind === 'exam' || rawKind === 'test' || rawKind === 'quiz'
+        ? 'exam'
+        : rawKind === 'assignment' || rawKind === 'task' || rawKind === 'homework'
+          ? 'assignment'
+          : EXAM_TITLE_RE.test(title) && !TAKEHOME_RE.test(title)
+            ? 'exam'
+            : 'assignment';
+    const rawMin = Number((item as any).estimateMin ?? (item as any).min ?? (item as any).minutes ?? (item as any).duration);
+    const defaultMin = kind === 'exam' ? 60 : /essay|lab|report|project|paper|ia|论文|报告/i.test(title) ? 90 : 45;
+    const estimateMin = Number.isFinite(rawMin) && rawMin >= 15 && rawMin <= 360 ? Math.round(rawMin / 5) * 5 : defaultMin;
+
+    const key = `${deadline.slice(0, 10)}|${subject.toLowerCase()}|${title.toLowerCase()}|${kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ title, subject, deadline, estimateMin, kind });
+  }
+
+  out.sort((a, b) => a.deadline.localeCompare(b.deadline) || a.title.localeCompare(b.title));
+  return out;
+}
+
+/** Fallback pipe parser for combined bundle lines:
+ *  GRADE | 2026-10-18 | Subject | 46/50 | Note
+ *  TASK  | 2026-12-05 23:59 | Subject | 60 | assignment | Title
+ */
+export function parsePipeBundle(
+  text: string,
+  opts: { defaultDate: string; defaultSubject?: string },
+): { grades: ParsedGradeItem[]; tasks: ParsedTaskItem[] } {
+  const gradeRows: any[] = [];
+  const taskRows: any[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, '');
+    if (!line || !line.includes('|')) continue;
+    const parts = line.split('|').map((x) => x.trim());
+    const tag = parts[0].toUpperCase();
+    if (tag === 'GRADE' && parts.length >= 4) {
+      gradeRows.push({ date: parts[1], subject: parts[2], score: parts[3], note: parts.slice(4).join(' · ') || 'ManageBac 成绩' });
+    } else if ((tag === 'TASK' || tag === 'EXAM' || tag === 'DDL') && parts.length >= 4) {
+      if (parts.length >= 6) {
+        taskRows.push({ deadline: parts[1], subject: parts[2], min: parts[3], kind: tag === 'EXAM' ? 'exam' : parts[4], title: parts.slice(5).join(' · ') });
+      } else {
+        taskRows.push({ deadline: parts[1], subject: parts[2], kind: tag === 'EXAM' ? 'exam' : 'assignment', title: parts.slice(3).join(' · ') });
+      }
+    }
+  }
+  return {
+    grades: normalizeParsedGrades(gradeRows, opts),
+    tasks: normalizeParsedTasks(taskRows, opts),
+  };
+}
+
+function parseBundleJson(text: string): { data: any; recovered: boolean } {
+  const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  const i = t.indexOf('{');
+  const j = t.lastIndexOf('}');
+  const slice = i >= 0 && j > i ? t.slice(i, j + 1) : t;
+  try {
+    return { data: JSON.parse(slice), recovered: false };
+  } catch {
+    /* repair */
+  }
+  const repaired = repairJsonText(slice);
+  try {
+    return { data: JSON.parse(repaired), recovered: true };
+  } catch {
+    /* salvage both grades and tasks */
+  }
+  const grades = salvageGradeObjects(repaired);
+  const tasks: any[] = [];
+  const m = /"tasks"\s*:\s*\[/.exec(repaired);
+  if (m) {
+    const sub = repaired.slice(m.index + m[0].length);
+    let depth = 0;
+    let start = -1;
+    let inStr = false;
+    let esc = false;
+    for (let k = 0; k < sub.length; k++) {
+      const ch = sub[k];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === '{') {
+        if (depth === 0) start = k;
+        depth++;
+      } else if (ch === '}') {
+        if (depth > 0) depth--;
+        if (depth === 0 && start >= 0) {
+          try {
+            const obj = JSON.parse(repairJsonText(sub.slice(start, k + 1)));
+            if (obj && typeof obj === 'object' && ('t' in obj || 'title' in obj)) tasks.push(obj);
+          } catch {
+            /* skip */
+          }
+          start = -1;
+        }
+      }
+    }
+  }
+  if (grades.length || tasks.length) return { data: { grades, tasks, notes: [] }, recovered: true };
+  throw new Error('模型返回的 JSON 格式异常，请重试一次');
+}
+
+export async function parseManageBacBundleWithAi(
+  store: Store,
+  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string; defaultSubject?: string; today?: string },
+): Promise<{ grades: ParsedGradeItem[]; tasks: ParsedTaskItem[]; notes: string[]; model: string }> {
+  const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
+  const cleanedText = String(input.text ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const { cfg, target, model } = validateMediaAndBudget(
+    store,
+    images,
+    cleanedText,
+    6,
+    '请粘贴 ManageBac 页面文字，或上传成绩单 / 作业截图、PDF 或 CSV',
+  );
+
+  const today = input.today || new Date().toISOString().slice(0, 10);
+  const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
+  const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
+  const defSubj = input.defaultSubject?.trim() || '';
+  const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, model, images, prompt, jsonMode);
+
+  const jsonPrompt = [
+    `You extract BOTH (1) graded historical scores AND (2) upcoming/pending assignments, homework tasks, and exams from a ManageBac page (Tasks & Units / Upcoming / Calendar / Gradebook), Report Card PDF, CSV, or screenshot (${curriculumLabel} curriculum).`,
+    `Today's date is ${today}.`,
+    `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
+    `{"grades":[{"d":"2026-10-18","subj":"AP Calculus BC","s":46,"m":50,"n":"Unit 3 Test"}],"tasks":[{"t":"Unit 4 Problem Set","subj":"AP Calculus BC","dl":"2026-12-05 23:59","min":60,"k":"assignment"}],"notes":[]}`,
+    `Rules for "grades" (items that ALREADY have an actual score/grade):`,
+    `- Score formats: "46/50"->s:46,m:50; "94%"->s:94,m:100; "6/7"->s:6,m:7; "5/5"->s:5,m:5; SAT "1510"->s:1510,m:1600; TOEFL "108/120"->s:108,m:120.`,
+    `- Letter-only grades: A+->98, A->95, A-->91, B+->88, B->85, B-->81, C+->78, C->75, C-->71, D->65, F->50 (m:100, keep letter in "n").`,
+    `- Keep historical date "d" as "YYYY-MM-DD".`,
+    `Rules for "tasks" (UNGRADED / UPCOMING / NOT-SUBMITTED / DUE-SOON assignments, labs, essays, quizzes, exams):`,
+    `- Include upcoming/pending items whose due date is on or after ${today}, OR clearly marked "Not Submitted / Missing / To Do / Overdue" without a score. Do NOT put already-graded old assignments into "tasks".`,
+    `- "dl": due date "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" (24h).`,
+    `- "min": realistic study/work estimate in minutes (30/45/60/90/120).`,
+    `- "k": "exam" for in-class tests/quizzes/midterms/finals/exams; "assignment" for homework/problem sets/essays/labs/projects.`,
+    `Common rules:`,
+    `- Map "subj" to [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT, TOEFL'}] when clearly matching; otherwise keep distinct clean course name.`,
+    ...(defSubj ? [`- Default subject when rows do not explicitly show a subject name: "${defSubj}".`] : []),
+    `- Ignore navigation menus, sidebars, and long teacher rubrics. Never put unescaped quotes or newlines in JSON strings.`,
+    ...(cleanedText ? [`\nManageBac / Report content:\n${cleanedText.slice(0, 36000)}`] : []),
+  ].join('\n');
+
+  const attempt1 = await invokeModel(jsonPrompt, true);
+  let grades: ParsedGradeItem[] = [];
+  let tasks: ParsedTaskItem[] = [];
+  let notes: string[] = [];
+  let recovered = false;
+
+  try {
+    const parsed1 = parseBundleJson(attempt1.contentText);
+    recovered = parsed1.recovered;
+    grades = normalizeParsedGrades(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
+    tasks = normalizeParsedTasks(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
+    if (Array.isArray(parsed1.data?.notes)) {
+      notes = parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5);
+    }
+  } catch {
+    const b = parsePipeBundle(attempt1.contentText, { defaultDate: today, defaultSubject: defSubj });
+    grades = b.grades;
+    tasks = b.tasks;
+  }
+
+  if (!grades.length && !tasks.length) {
+    const fallbackPrompt = [
+      `Extract EVERY graded score and EVERY upcoming/unsubmitted assignment or exam as plain lines (ONE per line):`,
+      `For grades: GRADE | 2026-10-18 | Subject | 46/50 | Task Title`,
+      `For assignments/exams: TASK | 2026-12-05 23:59 | Subject | 60 | assignment | Task Title`,
+      `(use "exam" instead of "assignment" for in-class tests/quizzes/exams; today is ${today}${defSubj ? `; default subject: "${defSubj}"` : ''}).`,
+      `Output ONLY those lines, no commentary.`,
+      ...(cleanedText ? [`\nText:\n${cleanedText.slice(0, 30000)}`] : []),
+    ].join('\n');
+    const attempt2 = await invokeModel(fallbackPrompt, false);
+    const b = parsePipeBundle(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
+    grades = b.grades;
+    tasks = b.tasks;
+    if (!grades.length && !tasks.length) grades = parsePipeGrades(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
+    if (grades.length || tasks.length) notes.push('内容较长，已自动切换逐行文本模式识别完成，请在下方核对');
+  } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
+    notes.push('内容较长，已自动修复并提取出以上条目，请核对是否有漏项');
+  }
+
+  if (!grades.length && !tasks.length) {
+    throw new Error('没能从中识别出成绩或待办作业：请确认粘贴的 ManageBac 页面里包含作业列表或已出分成绩，或在单科页选一下「默认科目」再试');
+  }
+  return { grades, tasks, notes, model };
 }

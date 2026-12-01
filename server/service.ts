@@ -65,6 +65,10 @@ function opHistoryLabel(op: Op): string | null {
       return `记录成绩：${op.subject}`;
     case 'importGrades':
       return `导入成绩（${op.grades.length} 条）`;
+    case 'importBundle': {
+      const parts = [op.tasks.length ? `${op.tasks.length} 个作业` : '', op.grades.length ? `${op.grades.length} 条成绩` : ''].filter(Boolean);
+      return `ManageBac 导入（${parts.join(' + ') || '批量'}）`;
+    }
     case 'deleteGrade':
       return '删除成绩记录';
     case 'settings':

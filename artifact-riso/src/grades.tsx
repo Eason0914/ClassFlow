@@ -88,7 +88,7 @@ export function GradeTiles({
           </div>
           {onOpenImport && (
             <button className="btn-ink solid" type="button" onClick={onOpenImport} style={{ padding: '4px 10px', fontSize: 12 }}>
-              一键导入 ManageBac 成绩
+              ⚡ 导入 ManageBac 成绩 / 作业
             </button>
           )}
         </div>

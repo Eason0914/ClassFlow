@@ -429,7 +429,11 @@ function RoutineTab({ s, act }: { s: AppSettings; act: SettingsActions }) {
         </label>
       </div>
       {!ok && <div className="warn">时段格式写成 19:30-22:00，多段用逗号隔开。</div>}
-      <div className="actions">
+      <div className="actions" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <input type="checkbox" checked={s.sound} onChange={(e) => act.updateSettings({ ...s, sound: e.target.checked })} />
+          开启翻页与打卡印章音效
+        </label>
         <button
           className="btn-ink solid"
           disabled={!ok}

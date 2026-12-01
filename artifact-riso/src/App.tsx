@@ -7,8 +7,7 @@ import type { Backend, ServerInfo } from './backend.ts';
 import { DoodleLayer } from '../../artifact/src/components/Doodle.tsx';
 import { BlockModal, elapsedMin, EventModal, FocusCard, MoodModal, Toast, type FocusState } from '../../artifact/src/components/Modals.tsx';
 import { SettingsModal, type AuthControls, type ServerControls, type SettingsActions } from '../../artifact/src/components/Settings.tsx';
-import { TimetableImportModal } from '../../artifact/src/components/TimetableImportModal.tsx';
-import { GradeImportModal } from '../../artifact/src/components/GradeImportModal.tsx';
+import { ImportHubModal, type ImportTab } from '../../artifact/src/components/ImportHubModal.tsx';
 import { OnboardingModal } from '../../artifact/src/components/OnboardingModal.tsx';
 import { pageTurn, setSound, stamp, tick } from '../../artifact/src/lib/sfx.ts';
 import { DayPoster, isoWeek, SidePanel, WeekStrip } from './schedule.tsx';
@@ -20,8 +19,7 @@ type Modal =
   | { kind: 'block'; id: string }
   | { kind: 'event'; ev: CalEvent }
   | { kind: 'settings' }
-  | { kind: 'importTimetable' }
-  | { kind: 'importGrades' }
+  | { kind: 'import'; tab: ImportTab }
   | { kind: 'onboarding' }
   | { kind: 'mood'; minutes: number; taskId: string }
   | null;
@@ -73,6 +71,8 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [tool, setTool] = useState<'crayon' | 'eraser' | null>(null);
+  const [doodleBarOpen, setDoodleBarOpen] = useState(false);
+  const [quickStartDismissed, setQuickStartDismissed] = useState(() => ls.get('classflow.qs.dismissed') === '1');
   const [color, setColor] = useState(MARKERS[0].c);
   const [lettersOpen, setLettersOpen] = useState(false);
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
@@ -281,7 +281,7 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
     wipeTasks: () => void run({ t: 'wipeTasks' }),
     wipeSchoolClasses: () => void run({ t: 'wipeSchoolClasses' }),
     setCurriculum: (curriculum) => void run({ t: 'setCurriculum', curriculum }),
-    openTimetableImport: backend.server ? () => setModal({ kind: 'importTimetable' }) : undefined,
+    openTimetableImport: backend.server ? () => setModal({ kind: 'import', tab: 'timetable' }) : undefined,
   };
   const serverControls: ServerControls | undefined =
     backend.server && serverInfo
@@ -376,36 +376,33 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
         <OnboardingModal
           data={data}
           username={auth?.username}
-          canImportTimetable={!!backend.server}
-          onFinish={({ curriculum: cur, sleepStart, wakeTime, openImport }) => {
+          canImport={!!backend.server}
+          onFinish={({ curriculum: cur, sleepStart, wakeTime, openImportTab }) => {
             void run({ t: 'completeOnboarding', curriculum: cur, sleepStart, wakeTime }, true);
-            setModal(openImport && backend.server ? { kind: 'importTimetable' } : null);
+            setModal(openImportTab && backend.server ? { kind: 'import', tab: openImportTab } : null);
           }}
         />
       );
-    if (modal.kind === 'importTimetable')
+    if (modal.kind === 'import')
       return backend.server ? (
-        <TimetableImportModal
+        <ImportHubModal
+          initialTab={modal.tab}
           subjects={data.settings.subjects.map((s) => s.name)}
           parseTimetable={(input) => backend.server!.parseTimetable(input)}
-          onImport={async (replaceSchool, courses) => run({ t: 'importTimetable', replaceSchool, courses })}
-          onClose={() => setModal(null)}
-        />
-      ) : null;
-    if (modal.kind === 'importGrades')
-      return backend.server ? (
-        <GradeImportModal
-          subjects={data.settings.subjects.map((s) => s.name)}
-          parseGrades={(input) => backend.server!.parseGrades(input)}
-          onImport={async ({ replace, dedupe, grades }) => {
-            const err = await run({ t: 'importGrades', replace, dedupe, grades });
+          parseManageBacBundle={(input) => backend.server!.parseManageBacBundle(input)}
+          onImportTimetable={async (replaceSchool, courses) => run({ t: 'importTimetable', replaceSchool, courses })}
+          onImportBundle={async ({ replaceGrades, dedupe, grades, tasks }) => {
+            const err = await run({ t: 'importBundle', replaceGrades, dedupe, grades, tasks });
             if (!err) {
               stamp();
-              setSection('grades');
-              if (grades[0]?.subject) setGradeSel(grades[0].subject);
+              if (grades.length && !tasks.length) {
+                setSection('grades');
+                if (grades[0]?.subject) setGradeSel(grades[0].subject);
+              }
             }
             return err;
           }}
+          onAddSubscription={serverControls?.addSubscription}
           onClose={() => setModal(null)}
         />
       ) : null;
@@ -488,13 +485,8 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
             </span>
           </div>
           <div className="mast-mid">
-            <div className="kicker">{isAp ? 'AP × SAT' : 'IB × SAT'} 学生周报 · 孔版印刷 · VOL.{isoWeek(weekStart)}</div>
-            <div className="mast-title">{isAp ? '把 AP 课表、作业 DDL、校外课和一句话待办印成一张周报' : '把 ManageBac、SAT 课和一句话待办印成一张周报'}</div>
-            <div className="colorbar" aria-hidden="true">
-              {['var(--yellow)', 'var(--orange)', 'var(--green)', 'var(--blue)', 'var(--violet)', 'var(--pink)', 'var(--k)'].map((c) => (
-                <i key={c} style={{ background: c }} />
-              ))}
-            </div>
+            <div className="kicker">{isAp ? 'AP × SAT' : 'IB × SAT'} 学生日程与学情周报 · VOL.{isoWeek(weekStart)}</div>
+            <div className="mast-title">{isAp ? '课表、ManageBac 作业与成绩，一页自动排好' : '把 ManageBac、SAT 课和一句话待办排成一张周报'}</div>
           </div>
           <div>
             <div className="issue">
@@ -512,18 +504,12 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
                   </button>
                 </>
               )}
-              {now.getFullYear()} · 第 {isoWeek(now)} 周 · {auth ? `${auth.username} · 云端独立空间` : persistMode === 'server' ? '本机服务器 · SQLite' : persistMode === 'db' ? '已存到你的私人空间' : persistMode === 'local' ? '已存在本浏览器' : '未保存'}
+              {now.getFullYear()} · 第 {isoWeek(now)} 周 · {auth ? `${auth.username}` : persistMode === 'server' ? '本机 SQLite' : persistMode === 'db' ? '私人空间' : persistMode === 'local' ? '本地存储' : '未保存'}
             </div>
-            <div className="mast-tools" style={{ marginTop: 8 }}>
-              <span className="markers" role="toolbar" aria-label="涂鸦马克笔">
-                {MARKERS.map((m) => (
-                  <button key={m.c} className={`marker${tool === 'crayon' && color === m.c ? ' on' : ''}`} style={{ background: m.c }} onClick={() => { if (tool === 'crayon' && color === m.c) setTool(null); else { setTool('crayon'); setColor(m.c); } }} aria-label={`${m.name}马克笔`} aria-pressed={tool === 'crayon' && color === m.c} title={`拿起${m.name}马克笔，在版面上涂鸦`} />
-                ))}
-                <button className={`marker eraser${tool === 'eraser' ? ' on' : ''}`} onClick={() => setTool(tool === 'eraser' ? null : 'eraser')} aria-label="橡皮" aria-pressed={tool === 'eraser'} title="橡皮" />
-              </span>
-              {tool && strokes.length > 0 && (
-                <button className="tool" onClick={() => { setDoodles((d) => ({ ...d, [doodleKey]: [] })); backend.saveDoodle(doodleKey, []); }}>
-                  清空涂鸦
+            <div className="mast-tools" style={{ marginTop: 6 }}>
+              {backend.server && (
+                <button className="tool primary" onClick={() => setModal({ kind: 'import', tab: section === 'grades' ? 'mb' : data.courses.length === 0 ? 'timetable' : 'mb' })}>
+                  ⚡ 一键导入
                 </button>
               )}
               {backend.server && (serverInfo?.history?.length ?? 0) > 0 && (
@@ -535,15 +521,33 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
                   ↩ 撤销
                 </button>
               )}
-              {backend.server && (
-                <>
-                  <button className="tool" onClick={() => setModal({ kind: 'importTimetable' })}>
-                    导入课表
-                  </button>
-                  <button className="tool" onClick={() => setModal({ kind: 'importGrades' })}>
-                    导入成绩
-                  </button>
-                </>
+              <button
+                className={`tool${doodleBarOpen || tool ? ' on' : ''}`}
+                onClick={() => {
+                  if (doodleBarOpen || tool) {
+                    setDoodleBarOpen(false);
+                    setTool(null);
+                  } else {
+                    setDoodleBarOpen(true);
+                    setTool('crayon');
+                  }
+                }}
+                title="在日程上用马克笔圈注"
+              >
+                ✎ 涂鸦
+              </button>
+              {doodleBarOpen && (
+                <span className="markers" role="toolbar" aria-label="涂鸦马克笔">
+                  {MARKERS.map((m) => (
+                    <button key={m.c} className={`marker${tool === 'crayon' && color === m.c ? ' on' : ''}`} style={{ background: m.c }} onClick={() => { setTool('crayon'); setColor(m.c); }} aria-label={`${m.name}马克笔`} aria-pressed={tool === 'crayon' && color === m.c} title={`${m.name}马克笔`} />
+                  ))}
+                  <button className={`marker eraser${tool === 'eraser' ? ' on' : ''}`} onClick={() => setTool(tool === 'eraser' ? 'crayon' : 'eraser')} aria-label="橡皮" aria-pressed={tool === 'eraser'} title="橡皮" />
+                  {strokes.length > 0 && (
+                    <button className="tool" style={{ padding: '2px 7px', fontSize: 11 }} onClick={() => { setDoodles((d) => ({ ...d, [doodleKey]: [] })); backend.saveDoodle(doodleKey, []); }}>
+                      清空
+                    </button>
+                  )}
+                </span>
               )}
               {data.subscriptions.some((s) => s.url.startsWith('demo://')) && (
                 <button className="tool" onClick={act.resyncDemo}>
@@ -552,9 +556,6 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
               )}
               <button className="tool" onClick={() => setModal({ kind: 'settings' })}>
                 设置
-              </button>
-              <button className={`tool${data.settings.sound ? ' on' : ''}`} onClick={() => void run({ t: 'sound', on: !data.settings.sound }, true)} aria-pressed={data.settings.sound}>
-                音效
               </button>
               {auth && (
                 <button className="tool" onClick={() => void auth.logout()} title={`退出 ${auth.username}`}>
@@ -568,15 +569,58 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
           <button className={`sec${section === 'schedule' ? ' on' : ''}`} onClick={() => goSection('schedule')} aria-pressed={section === 'schedule'}>
             <span className="ltr">A</span>
             <span className="nm">日程版</span>
-            <span className="pg">p.01–02</span>
+            <span className="pg">课表与待办</span>
           </button>
           <button className={`sec${section === 'grades' ? ' on' : ''}`} onClick={() => goSection('grades')} aria-pressed={section === 'grades'}>
             <span className="ltr">B</span>
             <span className="nm">学情版</span>
-            <span className="pg">p.03–04</span>
+            <span className="pg">成绩与耗时</span>
           </button>
-          {tool && <span className="kicker" style={{ alignSelf: 'center' }}>{tool === 'eraser' ? '在涂鸦上抹一下就擦掉 · 再点橡皮放下' : '直接在版面上圈注、画箭头 · 再点一次马克笔放下'}</span>}
+          {tool && <span className="kicker" style={{ alignSelf: 'center' }}>{tool === 'eraser' ? '涂鸦橡皮中 · 点「✎ 涂鸦」退出' : '直接在版面上圈注 · 点「✎ 涂鸦」退出'}</span>}
         </nav>
+
+        {backend.server && !quickStartDismissed && !data.demo && (data.courses.length === 0 || (data.tasks.filter((t) => t.status === 'pending').length === 0 && data.grades.length === 0)) && (
+          <div className="quickstart" role="region" aria-label="快速开始">
+            <div className="qs-head">
+              <strong>👋 新空间 3 步快速开始</strong>
+              <button
+                type="button"
+                className="qs-x"
+                aria-label="隐藏引导"
+                onClick={() => {
+                  setQuickStartDismissed(true);
+                  ls.set('classflow.qs.dismissed', '1');
+                }}
+              >
+                收起 ×
+              </button>
+            </div>
+            <div className="qs-grid">
+              <button type="button" className={`qs-card${data.courses.length > 0 ? ' done' : ''}`} onClick={() => setModal({ kind: 'import', tab: 'timetable' })}>
+                <span className="qs-step">{data.courses.length > 0 ? `✓ 已导 ${data.courses.length} 节课` : '第 1 步'}</span>
+                <b>🗓 导入学校课表</b>
+                <small>传截图 / PDF，走班总表支持勾选你的选课</small>
+              </button>
+              <button type="button" className={`qs-card${data.grades.length > 0 || data.tasks.length > 0 ? ' done' : ''}`} onClick={() => setModal({ kind: 'import', tab: 'mb' })}>
+                <span className="qs-step">{data.grades.length > 0 || data.tasks.length > 0 ? `✓ 已有 ${data.tasks.length} 任务 / ${data.grades.length} 成绩` : '第 2 步'}</span>
+                <b>📋 一键导入 ManageBac</b>
+                <small>Ctrl+A 粘贴 MB 页面或传 PDF，一次导入成绩 + 作业</small>
+              </button>
+              <button
+                type="button"
+                className="qs-card"
+                onClick={() => {
+                  if (!wideLetters) setLettersOpen(true);
+                  else void sendChat(isAp ? '今晚背 30 分钟 SAT 单词' : '今晚背 30 分钟单词');
+                }}
+              >
+                <span className="qs-step">第 3 步</span>
+                <b>💬 右侧一句话管日程</b>
+                <small>点我试试自动排一条任务，或直接让 AI 改课表</small>
+              </button>
+            </div>
+          </div>
+        )}
 
         <div key={section === 'schedule' ? `s-${week}` : 'g'} className={`board feed${section === 'grades' ? ' grades' : ''}`} style={{ position: 'relative' }}>
           {section === 'schedule' ? (
@@ -613,7 +657,7 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
                   setGradeSel(g.subject);
                 }}
                 onDeleteGrade={(gradeId) => void run({ t: 'deleteGrade', gradeId })}
-                onOpenImport={backend.server ? () => setModal({ kind: 'importGrades' }) : undefined}
+                onOpenImport={backend.server ? () => setModal({ kind: 'import', tab: 'mb' }) : undefined}
               />
               <TimeReport data={data} now={now} />
             </>

@@ -2,9 +2,10 @@
 // the local server applies the very same functions behind POST /api/op, so both builds behave identically.
 import type { AppData, CalEvent, ExternalCourse, Mood, Subscription, Target } from './model.ts';
 import { emptyData } from './model.ts';
-import { clone, completeTask, logPartial, replan, resolveCourseSubject } from './engine.ts';
+import { clone, completeTask, logPartial, newTask, replan, resolveCourseSubject } from './engine.ts';
+import { guessLoad } from '../../server/nlp/rules.ts';
 import { defaultTarget, ensureSubjectsForNames, inferScale, subjectDef, subjectsForCurriculum } from '../../server/subjects.ts';
-import { addDays, fmtDate, startOfDay, uid } from '../../server/time.ts';
+import { addDays, atTime, fmtDate, parseLocal, startOfDay, uid } from '../../server/time.ts';
 import type { AppSettings } from './model.ts';
 import type { Curriculum, Scale, SubjectDef } from '../../shared/types.ts';
 
@@ -26,6 +27,14 @@ export interface ImportedGradeItem {
   note: string;
 }
 
+export interface ImportedTaskItem {
+  title: string;
+  subject: string;
+  deadline: string; // YYYY-MM-DD or YYYY-MM-DD HH:MM
+  estimateMin: number;
+  kind: 'assignment' | 'exam';
+}
+
 export type Op =
   | { t: 'complete'; taskId: string; actualMin?: number | null; mood?: Mood | null; source?: 'timer' | 'manual' }
   | { t: 'partial'; taskId: string; minutes: number; mood: Mood | null }
@@ -37,6 +46,7 @@ export type Op =
   | { t: 'removeCourse'; id: string }
   | { t: 'importTimetable'; replaceSchool: boolean; courses: ImportedCourseItem[] }
   | { t: 'importGrades'; replace?: boolean; dedupe?: boolean; grades: ImportedGradeItem[] }
+  | { t: 'importBundle'; replaceGrades?: boolean; dedupe?: boolean; grades: ImportedGradeItem[]; tasks: ImportedTaskItem[] }
   | { t: 'deleteGrade'; gradeId: string }
   | { t: 'wipeSchoolClasses' }
   | { t: 'wipeTasks' }
@@ -304,6 +314,177 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
     case 'deleteGrade': {
       d.grades = d.grades.filter((g) => g.id !== op.gradeId);
       return { data: re(d), message: '已删除这条成绩记录' };
+    }
+    case 'importBundle': {
+      const rawGrades = (op.grades ?? []).filter(
+        (g) =>
+          g &&
+          typeof g.subject === 'string' &&
+          g.subject.trim() &&
+          typeof g.score === 'number' &&
+          isFinite(g.score) &&
+          g.score >= 0 &&
+          typeof g.max === 'number' &&
+          isFinite(g.max) &&
+          g.max > 0 &&
+          g.score <= g.max * 1.25,
+      );
+      const rawTasks = (op.tasks ?? []).filter((t) => t && typeof t.title === 'string' && t.title.trim());
+      if (!rawGrades.length && !rawTasks.length) return { data: cur, error: '没有可导入的有效成绩或作业' };
+
+      const curriculum = d.settings.curriculum ?? 'ap';
+      const todayKey = fmtDate(now);
+      const dedupeOn = op.dedupe !== false;
+
+      if (op.replaceGrades && rawGrades.length) d.grades = [];
+
+      const normGrades = rawGrades.map((g) => ({
+        subject: resolveCourseSubject(g.subject, g.note || g.subject, d.settings.subjects) || g.subject.trim(),
+        score: Math.round(g.score * 100) / 100,
+        max: Math.round(g.max * 100) / 100,
+        dateKey: /^\d{4}-\d{2}-\d{2}$/.test(String(g.date ?? '').trim()) ? String(g.date).trim() : todayKey,
+        note: String(g.note ?? '').trim() || 'ManageBac 成绩',
+      }));
+      const normTasks = rawTasks.map((t) => ({
+        title: t.title.trim().slice(0, 80),
+        subject: t.subject?.trim() ? resolveCourseSubject(t.subject, t.title, d.settings.subjects) || t.subject.trim() : resolveCourseSubject(null, t.title, d.settings.subjects),
+        deadlineRaw: String(t.deadline ?? '').trim() || todayKey,
+        estimateMin: Math.max(15, Math.min(360, Math.round((Number(t.estimateMin) || 45) / 5) * 5)),
+        kind: t.kind === 'exam' ? ('exam' as const) : ('assignment' as const),
+      }));
+
+      const allSubjNames = [
+        ...normGrades.map((g) => g.subject),
+        ...normTasks.map((t) => t.subject).filter((x): x is string => !!x),
+      ];
+      if (allSubjNames.length) {
+        d.settings.subjects = ensureSubjectsForNames(d.settings.subjects, allSubjNames, curriculum);
+      }
+
+      // 1. Grades
+      const existingGradeKeys = new Set(
+        d.grades.map((g) => `${g.date.slice(0, 10)}|${g.subject.toLowerCase()}|${g.score}|${g.max}|${g.note.trim().toLowerCase()}`),
+      );
+      let addedGrades = 0;
+      let skipped = 0;
+      const touchedSubjects = new Map<string, { all5: boolean; all7: boolean; allSat: boolean }>();
+
+      for (const item of normGrades) {
+        const key = `${item.dateKey}|${item.subject.toLowerCase()}|${item.score}|${item.max}|${item.note.toLowerCase()}`;
+        if (dedupeOn && existingGradeKeys.has(key)) {
+          skipped++;
+          continue;
+        }
+        existingGradeKeys.add(key);
+        const subj = subjectDef(item.subject, d.settings.subjects);
+        const scale = inferScale(item.score, item.max, subj);
+        d.grades.push({
+          id: uid('g_'),
+          subject: item.subject,
+          score: item.score,
+          max: item.max,
+          scale,
+          date: `${item.dateKey}T12:00:00.000Z`,
+          note: item.note,
+          source: 'import',
+        });
+        addedGrades++;
+        const st = touchedSubjects.get(item.subject) ?? { all5: true, all7: true, allSat: true };
+        if (item.max !== 5) st.all5 = false;
+        if (item.max !== 7) st.all7 = false;
+        if (item.max !== 1600) st.allSat = false;
+        touchedSubjects.set(item.subject, st);
+      }
+
+      for (const [subjName, st] of touchedSubjects) {
+        if (d.targets.some((t) => t.subject === subjName)) continue;
+        const subj = subjectDef(subjName, d.settings.subjects);
+        const targetScale: Scale = st.allSat ? 'sat' : st.all7 ? 'ib' : st.all5 && curriculum === 'ap' ? 'ap' : subj?.scale ?? 'percent';
+        d.targets.push({ subject: subjName, target: defaultTarget(targetScale), scale: targetScale });
+      }
+      if (addedGrades) d.grades.sort((a, b) => a.date.localeCompare(b.date));
+
+      // 2. Tasks & Exams
+      const existingTaskKeys = new Set(
+        d.tasks
+          .filter((t) => t.status === 'pending')
+          .map((t) => `${(t.subject ?? '').toLowerCase()}|${t.title.trim().toLowerCase()}`),
+      );
+      const existingExamKeys = new Set(
+        d.events
+          .filter((e) => e.kind === 'deadline' && e.ddlType === 'exam')
+          .map((e) => `${fmtDate(new Date(e.start))}|${(e.subject ?? '').toLowerCase()}|${e.title.trim().toLowerCase()}`),
+      );
+
+      let addedTasks = 0;
+      let addedExams = 0;
+
+      for (const item of normTasks) {
+        const hasTime = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(item.deadlineRaw);
+        const parsedDay = parseLocal(item.deadlineRaw.slice(0, 10)) ?? startOfDay(addDays(now, 3));
+        const hm = hasTime ? item.deadlineRaw.slice(11, 16) : '22:00';
+        const dlDate = atTime(parsedDay, hm);
+
+        if (item.kind === 'exam') {
+          const examKey = `${fmtDate(parsedDay)}|${(item.subject ?? '').toLowerCase()}|${item.title.toLowerCase()}`;
+          if (dedupeOn && existingExamKeys.has(examKey)) {
+            skipped++;
+            continue;
+          }
+          existingExamKeys.add(examKey);
+          const evStart = hasTime ? dlDate : parsedDay;
+          const evEnd = hasTime ? new Date(dlDate.getTime() + 60 * 60_000) : addDays(parsedDay, 1);
+          d.events.push({
+            id: uid('ev_'),
+            source: 'manual',
+            kind: 'deadline',
+            external: false,
+            title: item.title,
+            subject: item.subject,
+            start: evStart.toISOString(),
+            end: evEnd.toISOString(),
+            allDay: !hasTime,
+            location: null,
+            ddlType: 'exam',
+          });
+          addedExams++;
+        } else {
+          const taskKey = `${(item.subject ?? '').toLowerCase()}|${item.title.toLowerCase()}`;
+          if (dedupeOn && existingTaskKeys.has(taskKey)) {
+            skipped++;
+            continue;
+          }
+          existingTaskKeys.add(taskKey);
+          d.tasks.push(
+            newTask({
+              title: item.title,
+              subject: item.subject,
+              estimateMin: item.estimateMin,
+              explicitDeadline: dlDate.toISOString(),
+              deadlineSource: 'managebac',
+              deadlineNote: 'ManageBac 导入',
+              load: guessLoad(item.title),
+              splittable: item.estimateMin >= 60,
+              createdAt: now.toISOString(),
+            }),
+          );
+          addedTasks++;
+        }
+      }
+
+      if (!addedGrades && !addedTasks && !addedExams) {
+        return { data: cur, message: `这 ${skipped} 条内容都已经存在，无需重复导入` };
+      }
+
+      d.demo = false;
+      const parts: string[] = [];
+      if (addedTasks) parts.push(`${addedTasks} 个作业待办`);
+      if (addedExams) parts.push(`${addedExams} 场考试`);
+      if (addedGrades) parts.push(`${addedGrades} 条成绩`);
+      return {
+        data: re(d),
+        message: `✓ 已一键导入 ${parts.join('、')}${skipped ? `（跳过 ${skipped} 条重复）` : ''}，已自动排进日程`,
+      };
     }
     case 'removeSub':
       d.subscriptions = d.subscriptions.filter((s) => s.id !== op.id);

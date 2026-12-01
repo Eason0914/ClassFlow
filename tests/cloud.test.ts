@@ -7,14 +7,17 @@ import { createCloudApp } from '../server/app.ts';
 import { AuthStore, backupCloudData, RateLimiter, UserWorkspacePool } from '../server/auth.ts';
 import {
   normalizeParsedGrades,
+  normalizeParsedTasks,
   normalizeParsedTimetable,
   parseGradeJson,
+  parsePipeBundle,
   parsePipeGrades,
   parsePipeTimetable,
   parseTimetableJson,
   resolveAiTarget,
   visionModelFor,
 } from '../server/ai.ts';
+import { activeOverlapIndices, applyElectiveChoice, buildConflictGroups } from '../artifact/src/lib/timetableConflicts.ts';
 import { layoutOverlaps } from '../artifact-riso/src/schedule.tsx';
 import { cloudDefaultConfig, Store } from '../server/store.ts';
 import { isValidSubscriptionUrl } from '../server/ics.ts';
@@ -610,5 +613,105 @@ describe('cloud multi-user auth, isolation & security', () => {
     // Undo imp2 -> back to 2 grades
     const undoneImp2 = await agent.post('/api/undo').send({}).expect(200);
     expect(undoneImp2.body.data.grades).toHaveLength(2);
+  });
+
+  it('groups parallel elective tracks across the week and imports ManageBac tasks+exams+grades in one atomic bundle', async () => {
+    // 1. Elective conflict grouping modeled on aSc Timetables master grade sheet
+    const masterCourses = [
+      // Physics 4-track on Mon & Wed P1-2
+      { title: 'AP Phy1 C2', subject: 'AP Physics 1', weekday: 1, start: '08:00', end: '09:25', location: '412', kind: 'school' as const },
+      { title: 'AP PhyC-M C2', subject: 'AP Physics C', weekday: 1, start: '08:00', end: '09:25', location: '413', kind: 'school' as const },
+      { title: 'Phy C3', subject: 'Physics', weekday: 1, start: '08:00', end: '09:25', location: '414', kind: 'school' as const },
+      { title: 'AP Phy1 C2', subject: 'AP Physics 1', weekday: 3, start: '08:00', end: '09:25', location: '412', kind: 'school' as const },
+      { title: 'AP PhyC-M C2', subject: 'AP Physics C', weekday: 3, start: '08:00', end: '09:25', location: '413', kind: 'school' as const },
+      { title: 'Phy C3', subject: 'Physics', weekday: 3, start: '08:00', end: '09:25', location: '414', kind: 'school' as const },
+      // PE Boys vs Girls on Wed & Fri
+      { title: 'Girls PE', subject: 'PE', weekday: 3, start: '12:40', end: '13:20', location: 'HS GYM2', kind: 'school' as const },
+      { title: 'Boys PE', subject: 'PE', weekday: 3, start: '12:40', end: '13:20', location: 'HS GYM3', kind: 'school' as const },
+      { title: 'Girls PE', subject: 'PE', weekday: 5, start: '14:20', end: '15:45', location: 'HS GYM2', kind: 'school' as const },
+      { title: 'Boys PE', subject: 'PE', weekday: 5, start: '14:20', end: '15:45', location: 'HS GYM3', kind: 'school' as const },
+      // Shared mandatory class (no conflict)
+      { title: 'Class Meeting', subject: 'Class Meeting', weekday: 1, start: '11:10', end: '11:50', location: '', kind: 'school' as const },
+    ];
+    const groups = buildConflictGroups(masterCourses);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].weekdays).toEqual([1, 3]);
+    expect(groups[0].options.map((o) => o.title)).toContain('AP PhyC-M C2');
+    expect(groups[1].weekdays).toEqual([3, 5]);
+
+    let flags = masterCourses.map(() => true);
+    expect(activeOverlapIndices(masterCourses, flags).size).toBe(10);
+    flags = applyElectiveChoice(masterCourses, flags, groups[0], 'AP PhyC-M C2');
+    flags = applyElectiveChoice(masterCourses, flags, groups[1], 'Boys PE');
+    expect(activeOverlapIndices(masterCourses, flags).size).toBe(0);
+    const chosen = masterCourses.filter((_, i) => flags[i]).map((c) => c.title);
+    expect(chosen).toEqual(['AP PhyC-M C2', 'AP PhyC-M C2', 'Boys PE', 'Boys PE', 'Class Meeting']);
+
+    // 2. Combined ManageBac pipe & task normalization
+    const tasksNorm = normalizeParsedTasks(
+      {
+        tasks: [
+          { t: 'Unit 4 Problem Set', subj: 'AP Calculus BC', dl: 'Dec 5, 2026 23:59', min: 60 },
+          { t: 'Unit 4 Exam', subj: 'AP Physics C', dl: '2026-12-08' },
+        ],
+      },
+      { defaultDate: '2026-12-01' },
+    );
+    expect(tasksNorm).toEqual([
+      { title: 'Unit 4 Problem Set', subject: 'AP Calculus BC', deadline: '2026-12-05 23:59', estimateMin: 60, kind: 'assignment' },
+      { title: 'Unit 4 Exam', subject: 'AP Physics C', deadline: '2026-12-08', estimateMin: 60, kind: 'exam' },
+    ]);
+
+    const pipeBundle = parsePipeBundle(
+      `
+      GRADE | 2026-10-18 | AP Calculus BC | 46/50 | Unit 3 Test
+      TASK | 2026-12-06 22:00 | AP Chemistry | 90 | assignment | Titration Lab Report
+      EXAM | 2026-12-09 | AP Chemistry | 60 | exam | Unit 4 Quiz
+    `,
+      { defaultDate: '2026-12-01' },
+    );
+    expect(pipeBundle.grades).toHaveLength(1);
+    expect(pipeBundle.tasks).toHaveLength(2);
+    expect(pipeBundle.tasks[1].kind).toBe('exam');
+
+    // 3. Atomic importBundle API + dedupe + schedule blocks + 1-click undo
+    const { app } = setupCloud();
+    await request(app).post('/api/mb/parse').send({ text: 'test' }).expect(401);
+    const agent = request.agent(app);
+    await agent.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'BundleUser', password: 'password123' }).expect(201);
+
+    const b1 = await agent
+      .post('/api/op')
+      .send({
+        t: 'importBundle',
+        dedupe: true,
+        grades: pipeBundle.grades,
+        tasks: pipeBundle.tasks,
+      })
+      .expect(200);
+    expect(b1.body.data.grades).toHaveLength(1);
+    expect(b1.body.data.tasks).toHaveLength(1);
+    expect(b1.body.data.blocks.length).toBeGreaterThan(0); // automatically scheduled!
+    expect(b1.body.data.events.some((e: any) => e.ddlType === 'exam' && e.title === 'Unit 4 Quiz')).toBe(true);
+
+    // Re-importing the exact same bundle skips all duplicates
+    const b2 = await agent
+      .post('/api/op')
+      .send({
+        t: 'importBundle',
+        dedupe: true,
+        grades: pipeBundle.grades,
+        tasks: pipeBundle.tasks,
+      })
+      .expect(200);
+    expect(b2.body.data.grades).toHaveLength(1);
+    expect(b2.body.data.tasks).toHaveLength(1);
+    expect(b2.body.message).toContain('无需重复导入');
+
+    // 1-click undo rolls back the entire ManageBac bundle
+    const undone = await agent.post('/api/undo').send({}).expect(200);
+    expect(undone.body.data.grades).toHaveLength(0);
+    expect(undone.body.data.tasks).toHaveLength(0);
+    expect(undone.body.data.events).toHaveLength(0);
   });
 });

@@ -4,7 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Op } from '../artifact/src/ops.ts';
 import type { Stroke } from '../artifact/src/model.ts';
-import { apiKeyFor, parseGradesWithAi, parseTimetableWithAi, resolveAiTarget, sharedBudgetCap, sharedOpenAiBase, sharedOpenAiModel } from './ai.ts';
+import {
+  apiKeyFor,
+  parseGradesWithAi,
+  parseManageBacBundleWithAi,
+  parseTimetableWithAi,
+  resolveAiTarget,
+  sharedBudgetCap,
+  sharedOpenAiBase,
+  sharedOpenAiModel,
+} from './ai.ts';
 import { fmtDate } from './time.ts';
 import {
   AuthStore,
@@ -186,11 +195,33 @@ function mountNotebookRoutes(
       const d = svc.data();
       const images = Array.isArray(req.body?.images) ? req.body.images : [];
       const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const selectedCourses = typeof req.body?.selectedCourses === 'string' ? req.body.selectedCourses.trim() : '';
       const result = await parseTimetableWithAi(store, {
+        images,
+        text,
+        selectedCourses: selectedCourses || undefined,
+        subjects: d.settings.subjects.map((s) => s.name),
+        curriculum: d.settings.curriculum ?? 'ap',
+      });
+      res.json(result);
+    } catch (e) {
+      fail(res, e, 422);
+    }
+  });
+  app.post('/api/mb/parse', async (req, res) => {
+    try {
+      const { store, svc } = resolve(req);
+      const d = svc.data();
+      const images = Array.isArray(req.body?.images) ? req.body.images : [];
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const defaultSubject = typeof req.body?.defaultSubject === 'string' ? req.body.defaultSubject.trim() : '';
+      const result = await parseManageBacBundleWithAi(store, {
         images,
         text,
         subjects: d.settings.subjects.map((s) => s.name),
         curriculum: d.settings.curriculum ?? 'ap',
+        defaultSubject: defaultSubject || undefined,
+        today: fmtDate(new Date()),
       });
       res.json(result);
     } catch (e) {

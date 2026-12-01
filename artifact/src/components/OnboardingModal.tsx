@@ -1,38 +1,31 @@
 import React, { useState } from 'react';
 import type { Curriculum } from '../../../shared/types.ts';
 import type { AppData } from '../model.ts';
+import type { ImportTab } from './ImportHubModal.tsx';
 import { Card } from './Modals.tsx';
 
 export function OnboardingModal(props: {
   data: AppData;
   username?: string;
-  canImportTimetable: boolean;
-  onFinish: (opts: { curriculum: Curriculum; sleepStart: string; wakeTime: string; openImport?: boolean }) => void;
+  canImport: boolean;
+  onFinish: (opts: { curriculum: Curriculum; sleepStart: string; wakeTime: string; openImportTab?: ImportTab }) => void;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2>(1);
   const [curriculum, setCurriculum] = useState<Curriculum>(props.data.settings.curriculum ?? 'ap');
   const [sleepStart, setSleepStart] = useState(props.data.settings.sleepStart || '23:00');
   const [wakeTime, setWakeTime] = useState(props.data.settings.wakeTime || '07:00');
 
-  const finish = (openImport = false) => props.onFinish({ curriculum, sleepStart, wakeTime, openImport });
+  const finish = (openImportTab?: ImportTab) => props.onFinish({ curriculum, sleepStart, wakeTime, openImportTab });
 
   return (
-    <Card title={`欢迎使用 ClassFlow${props.username ? ` · ${props.username}` : ''}`} onClose={() => finish(false)} wide>
+    <Card title={`欢迎使用 ClassFlow${props.username ? ` · ${props.username}` : ''}`} onClose={() => finish()} wide>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 14 }}>
-        <div className="colorbar" aria-hidden="true" style={{ width: 160, height: 8 }}>
-          {['var(--yellow)', 'var(--orange)', 'var(--green)', 'var(--blue)', 'var(--violet)', 'var(--pink)', 'var(--k)'].map((c) => (
-            <i key={c} style={{ background: c }} />
-          ))}
-        </div>
-        <span className="kicker">新手引导 · 第 {step} / 3 步</span>
+        <span className="kicker">30 秒快速上手 · 第 {step} / 2 步</span>
       </div>
 
-      {step === 1 && (
+      {step === 1 ? (
         <section>
-          <h5 style={{ marginTop: 0 }}>1. 确认你的课程体系与作息（排程会自动避开睡觉时间）</h5>
-          <p className="note" style={{ marginTop: 4 }}>
-            ClassFlow 会根据你的学校课表、校外课、睡眠与三餐时间，自动把作业和复习拆块排进真正空闲的黄金时段。
-          </p>
+          <h5 style={{ marginTop: 0 }}>1. 选课程体系与作息（排程自动避开上课与睡觉）</h5>
           <div className="actions" style={{ marginTop: 10 }}>
             <button type="button" className={`btn-ink${curriculum === 'ap' ? ' solid' : ''}`} onClick={() => setCurriculum('ap')}>
               AP × SAT（推荐，百分制 + 5 分制）
@@ -51,86 +44,60 @@ export function OnboardingModal(props: {
               <input type="time" value={wakeTime} onChange={(e) => setWakeTime(e.target.value)} />
             </label>
           </div>
-          <p className="note">之后随时可以在右上角「设置 → 作息偏好 / 周课 & 科目」里细调黄金专注时段和自定义选课。</p>
-        </section>
-      )}
-
-      {step === 2 && (
-        <section>
-          <h5 style={{ marginTop: 0 }}>2. 一键导入学校课表（截图 / PDF 都行）</h5>
-          <p className="note" style={{ marginTop: 4 }}>
-            不需要手动一节一节敲：点顶部<strong>「导入课表」</strong>，直接上传学校课表截图、按 <strong>Ctrl+V / Cmd+V</strong> 粘贴截图，或者上传课表 <strong>PDF</strong>，AI 会自动读出周一到周五每节课与时间，给你预览确认后一键铺满周课表。
+          <p className="note" style={{ marginTop: 10 }}>
+            之后随时可以在右上角「设置」里微调黄金自习时段、自定义科目或开启手机桌面安装（免翻墙直连）。
           </p>
-          <div style={{ border: '1.8px solid var(--k)', padding: '12px 14px', marginTop: 10, background: 'rgba(255,232,0,.18)' }}>
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>为什么先导课表？</div>
-            <ul className="reasons" style={{ margin: 0 }}>
-              <li>蓝色校内课与橙色校外课会自动设为不可占用（前后自动留缓冲），绝不撞课；</li>
-              <li>说「写 AP 物理作业 1 小时」没提截止时间时，系统会自动把截止设在<strong>下一节物理课前 15 分钟</strong>；</li>
-              <li>导入后也随时可以直接在右侧对话框让 AI 改时间、改教室、删课或单天停课。</li>
-            </ul>
-          </div>
-          {props.canImportTimetable && (
-            <div className="actions" style={{ marginTop: 12 }}>
-              <button type="button" className="btn-ink solid" onClick={() => finish(true)}>
-                📸 现在就去上传课表截图 / PDF
-              </button>
-            </div>
-          )}
         </section>
-      )}
-
-      {step === 3 && (
+      ) : (
         <section>
-          <h5 style={{ marginTop: 0 }}>3. 在右侧对话框里，一句话管完所有事</h5>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10, marginTop: 10 }}>
-            <div style={{ border: '1.5px solid var(--k)', padding: '10px 12px', background: 'rgba(255,252,244,.7)' }}>
-              <strong>📝 加任务 & 自动拆块</strong>
+          <h5 style={{ marginTop: 0 }}>2. 点右上角「⚡ 一键导入」，两步填满课表、作业和成绩</h5>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 10, marginTop: 10 }}>
+            <div style={{ border: '1.6px solid var(--k)', padding: '10px 12px', background: 'rgba(255,232,0,.18)' }}>
+              <strong>🗓 学校课表（支持走班选课）</strong>
               <div className="note" style={{ marginTop: 4 }}>
-                「周五前写 AP 物理实验报告 2 小时」<br />「今晚背 30 分钟 SAT 单词」
+                上传课表截图或 PDF；即使是全年级走班总表，填一下自己选的课或在结果里点选即可 10 秒配齐。
               </div>
+              {props.canImport && (
+                <button type="button" className="btn-ink solid" style={{ marginTop: 6 }} onClick={() => finish('timetable')}>
+                  立刻导入课表 →
+                </button>
+              )}
             </div>
-            <div style={{ border: '1.5px solid var(--k)', padding: '10px 12px', background: 'rgba(255,252,244,.7)' }}>
-              <strong>📅 直接让 AI 改课表</strong>
+            <div style={{ border: '1.6px solid var(--k)', padding: '10px 12px', background: 'rgba(255,252,244,.85)' }}>
+              <strong>📋 ManageBac 成绩 + 作业一次全导</strong>
               <div className="note" style={{ marginTop: 4 }}>
-                「把周一微积分改到 08:15-09:20」<br />「这周三化学课停课」「删掉周五体育课」
+                在 ManageBac 页面按 <strong>Ctrl+A → Ctrl+C</strong> 直接粘进来（或传成绩单 PDF），AI 一次提取作业 DDL + 历史成绩。
               </div>
-            </div>
-            <div style={{ border: '1.5px solid var(--k)', padding: '10px 12px', background: 'rgba(255,252,244,.7)' }}>
-              <strong>🧪 记考试 & 报分提权</strong>
-              <div className="note" style={{ marginTop: 4 }}>
-                「周五微积分月考」「把月考去掉」<br />「AP 化学测验拿了 92 分」
-              </div>
-            </div>
-            <div style={{ border: '1.5px solid var(--k)', padding: '10px 12px', background: 'rgba(255,252,244,.7)' }}>
-              <strong>📱 手机当 App 用</strong>
-              <div className="note" style={{ marginTop: 4 }}>
-                iPhone Safari 点底部分享 →「添加到主屏幕」；安卓 Chrome 点菜单 →「安装应用」，免翻墙直连。
-              </div>
+              {props.canImport && (
+                <button type="button" className="btn-ink solid" style={{ marginTop: 6 }} onClick={() => finish('mb')}>
+                  立刻导入 ManageBac →
+                </button>
+              )}
             </div>
           </div>
           <p className="note" style={{ marginTop: 10 }}>
-            每个同学的空间和 AI 额度完全独立；点日历上的任何色块都可以开启专注计时、锁定时间、改期或删除。
+            日常在右侧对话框随口说一句就能加任务、改课表、记考试或报分；删错任何东西点顶部<strong>「↩ 撤销」</strong>一键回溯。
           </p>
         </section>
       )}
 
       <div className="actions" style={{ marginTop: 18, justifyContent: 'space-between', alignItems: 'center' }}>
-        <button type="button" className="btn-ink" onClick={() => finish(false)}>
-          跳过引导
+        <button type="button" className="btn-ink" onClick={() => finish()}>
+          先随便看看
         </button>
         <div style={{ display: 'flex', gap: 8 }}>
-          {step > 1 && (
-            <button type="button" className="btn-ink" onClick={() => setStep((s) => (s === 3 ? 2 : 1))}>
+          {step === 2 && (
+            <button type="button" className="btn-ink" onClick={() => setStep(1)}>
               上一步
             </button>
           )}
-          {step < 3 ? (
-            <button type="button" className="btn-ink solid" onClick={() => setStep((s) => (s === 1 ? 2 : 3))}>
+          {step === 1 ? (
+            <button type="button" className="btn-ink solid" onClick={() => setStep(2)}>
               下一步 →
             </button>
           ) : (
-            <button type="button" className="btn-ink solid" onClick={() => finish(false)}>
-              开始使用我的周报 →
+            <button type="button" className="btn-ink solid" onClick={() => finish()}>
+              进入我的日程 →
             </button>
           )}
         </div>
