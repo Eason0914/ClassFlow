@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createCloudApp } from '../server/app.ts';
 import { AuthStore, backupCloudData, RateLimiter, UserWorkspacePool } from '../server/auth.ts';
-import { normalizeParsedTimetable, resolveAiTarget, visionModelFor } from '../server/ai.ts';
+import { normalizeParsedTimetable, parseTimetableJson, resolveAiTarget, visionModelFor } from '../server/ai.ts';
 import { cloudDefaultConfig, Store } from '../server/store.ts';
 import { isValidSubscriptionUrl } from '../server/ics.ts';
 import { inferScale, scaleMax } from '../server/subjects.ts';
@@ -239,5 +239,16 @@ describe('cloud multi-user auth, isolation & security', () => {
     expect(norm).toEqual([{ title: 'AP Physics C', subject: 'AP Physics C', weekday: 2, start: '08:05', end: '09:20', location: 'Lab 3', kind: 'school' }]);
     expect(inferScale(5, 5)).toBe('ap');
     expect(scaleMax('ap')).toBe(5);
+
+    // Resilient JSON recovery: missing comma between objects, trailing comma, and truncated tail
+    const missingComma = `{"courses":[{"title":"AP Calc","subject":"AP Calculus BC","weekday":1,"start":"08:00","end":"09:00","location":"","kind":"school"}\n{"title":"AP Chem","subject":"AP Chemistry","weekday":2,"start":"09:15","end":"10:15","location":"B2","kind":"school",}]}`;
+    const rec1 = parseTimetableJson(missingComma);
+    expect(rec1.recovered).toBe(true);
+    expect(normalizeParsedTimetable(rec1.data)).toHaveLength(2);
+
+    const truncated = `{"courses":[{"title":"AP Calc","subject":"AP Calculus BC","weekday":1,"start":"08:00","end":"09:00","location":"","kind":"school"},{"title":"AP Phys","subject":"AP Physics C","weekday":1,"start":"09:10","end":"10:10","location":"","kind":"school"},{"title":"Cut Off","weekday":5,"start":"14:`;
+    const rec2 = parseTimetableJson(truncated);
+    expect(rec2.recovered).toBe(true);
+    expect(normalizeParsedTimetable(rec2.data)).toHaveLength(2);
   });
 });

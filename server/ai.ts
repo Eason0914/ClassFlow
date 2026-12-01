@@ -245,15 +245,112 @@ export function normalizeParsedTimetable(raw: unknown): ParsedTimetableItem[] {
   return out;
 }
 
-function parseJsonObject(text: string): any {
+function repairJsonText(s: string): string {
+  // Replace raw newlines/tabs inside quoted strings, fix missing commas between objects, drop trailing commas.
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (let idx = 0; idx < s.length; idx++) {
+    const ch = s[idx];
+    if (inStr) {
+      if (esc) {
+        out += ch;
+        esc = false;
+      } else if (ch === '\\') {
+        out += ch;
+        esc = true;
+      } else if (ch === '"') {
+        out += ch;
+        inStr = false;
+      } else if (ch === '\n' || ch === '\r' || ch === '\t') {
+        out += ' ';
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inStr = true;
+      out += ch;
+    }
+  }
+  return out.replace(/\}\s*\{/g, '},{').replace(/,(\s*[}\]])/g, '$1');
+}
+
+function salvageCourseObjects(text: string): any[] {
+  const items: any[] = [];
+  let depth = 0;
+  let start = -1;
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) depth--;
+      if (depth === 0 && start >= 0) {
+        const slice = text.slice(start, i + 1);
+        start = -1;
+        // Skip the outer wrapper object if it contains "courses":[
+        if (/"courses"\s*:\s*\[/.test(slice)) continue;
+        try {
+          const obj = JSON.parse(repairJsonText(slice));
+          if (obj && typeof obj === 'object' && ('weekday' in obj || 'start' in obj || 'startTime' in obj)) {
+            items.push(obj);
+          }
+        } catch {
+          /* skip individual malformed item */
+        }
+      }
+    }
+  }
+  // If outer wrapper swallowed depth=0, scan strictly inside the courses array
+  if (!items.length) {
+    const m = /"courses"\s*:\s*\[/.exec(text);
+    if (m) return salvageCourseObjects(text.slice(m.index + m[0].length));
+  }
+  return items;
+}
+
+export function parseTimetableJson(text: string): { data: any; recovered: boolean } {
   const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
   const i = t.indexOf('{');
   const j = t.lastIndexOf('}');
   const a = t.indexOf('[');
   const b = t.lastIndexOf(']');
-  if (i >= 0 && (a < 0 || i < a) && j > i) return JSON.parse(t.slice(i, j + 1));
-  if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
-  throw new Error('模型返回的不是有效 JSON');
+  const slice = i >= 0 && (a < 0 || i < a) && j > i ? t.slice(i, j + 1) : a >= 0 && b > a ? t.slice(a, b + 1) : t;
+
+  // 1. Strict parse
+  try {
+    return { data: JSON.parse(slice), recovered: false };
+  } catch {
+    /* fall through to repair */
+  }
+
+  // 2. Repaired parse (missing commas between objects, trailing commas, raw newlines inside strings)
+  const repaired = repairJsonText(slice);
+  try {
+    return { data: JSON.parse(repaired), recovered: true };
+  } catch {
+    /* fall through to truncation/object salvage */
+  }
+
+  // 3. Salvage every valid course object individually (handles truncation or 1 broken line out of 35)
+  const salvaged = salvageCourseObjects(repaired);
+  if (salvaged.length) {
+    return { data: { courses: salvaged, notes: [] }, recovered: true };
+  }
+  throw new Error('模型返回的课表 JSON 格式异常，请重试一次或换一张更清晰的截图');
 }
 
 export function visionModelFor(target: ResolvedAi): string {
@@ -295,10 +392,11 @@ export async function parseTimetableWithAi(
   const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
   const prompt = [
     `You extract a student's weekly school timetable (${curriculumLabel} curriculum) from the provided timetable image(s) and/or text.`,
-    `Return ONLY valid JSON: {"courses":[{"title":"...","subject":"...","weekday":1,"start":"08:00","end":"09:15","location":"","kind":"school"}],"notes":["optional brief warning in Chinese"]}.`,
+    `Return ONLY compact valid JSON (no markdown fences, no commentary): {"courses":[{"title":"...","subject":"...","weekday":1,"start":"08:00","end":"09:15","location":"","kind":"school"}],"notes":[]}.`,
     `Rules:`,
     `- weekday: 1=Monday(周一), 2=Tuesday(周二), 3=Wednesday(周三), 4=Thursday(周四), 5=Friday(周五), 6=Saturday(周六), 0=Sunday(周日).`,
     `- Output ONE object per scheduled class slot. If a course meets Mon/Wed/Fri, output 3 separate objects.`,
+    `- Keep title and location concise (do not include unescaped quotes or newlines inside JSON strings).`,
     `- Merge consecutive slots ONLY if they are explicitly one continuous double-period class; otherwise keep each period's exact start and end time.`,
     `- Use 24-hour "HH:MM" format (e.g. "08:05", "14:30"). Infer AM/PM naturally from school hours.`,
     `- Map "subject" to one of these existing subject names when clearly matching: [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT'}]; otherwise use a clean concise subject name (e.g. "AP Chemistry", "Homeroom", "PE").`,
@@ -310,6 +408,7 @@ export async function parseTimetableWithAi(
 
   const model = images.length ? visionModelFor(target) : target.model;
   let contentText = '';
+  let finishReason = '';
   let tokensIn = 0;
   let tokensOut = 0;
 
@@ -323,10 +422,11 @@ export async function parseTimetableWithAi(
     const res = await client.models.generateContent({
       model,
       contents: [{ role: 'user', parts }],
-      config: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 4096 },
+      config: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 8192 },
     });
     const u = res.usageMetadata ?? {};
     contentText = res.text ?? '';
+    finishReason = String(res.candidates?.[0]?.finishReason ?? '');
     tokensIn = u.promptTokenCount ?? 0;
     tokensOut = (u.candidatesTokenCount ?? 0) + ((u as any).thoughtsTokenCount ?? 0);
   } else {
@@ -337,7 +437,7 @@ export async function parseTimetableWithAi(
       const body: Record<string, unknown> = {
         model,
         temperature: 0.1,
-        max_tokens: 4000,
+        max_tokens: 8192,
         messages: [{ role: 'user', content: msgContent }],
       };
       if (withJsonFormat) body.response_format = { type: 'json_object' };
@@ -345,7 +445,7 @@ export async function parseTimetableWithAi(
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(75_000),
       });
     };
     let res = await call(true);
@@ -363,14 +463,18 @@ export async function parseTimetableWithAi(
     }
     const j: any = await res.json();
     contentText = String(j.choices?.[0]?.message?.content ?? '');
+    finishReason = String(j.choices?.[0]?.finish_reason ?? '');
     tokensIn = j.usage?.prompt_tokens ?? 0;
     tokensOut = j.usage?.completion_tokens ?? 0;
   }
 
   store.addUsage(target.provider, model, tokensIn, tokensOut, costOf(cfg, model, tokensIn, tokensOut));
-  const parsed = parseJsonObject(contentText);
+  const { data: parsed, recovered } = parseTimetableJson(contentText);
   const courses = normalizeParsedTimetable(parsed);
   const notes = Array.isArray(parsed?.notes) ? parsed.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5) : [];
+  if (recovered || finishReason === 'length' || finishReason === 'MAX_TOKENS') {
+    notes.push('已自动修复部分模型输出格式并提取完整课程，请在下方预览表核对一遍是否有遗漏');
+  }
   if (!courses.length) throw new Error('没能从课表中识别出带时间段的课程，请换一张更清晰的课表截图或补充起止时间');
   return { courses, notes, model };
 }
