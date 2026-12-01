@@ -107,9 +107,15 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
       d.tasks = d.tasks.filter((t) => t.id !== op.taskId);
       d.blocks = d.blocks.filter((b) => b.taskId !== op.taskId);
       return { data: re(d) };
-    case 'deleteEvent':
+    case 'deleteEvent': {
+      const doomed = d.events.find((e) => e.id === op.eventId);
       d.events = d.events.filter((e) => e.id !== op.eventId);
+      if (doomed?.ddlType === 'exam') {
+        const suffix = ` · ${doomed.title}`;
+        for (const c of d.events) if (c.kind === 'class' && c.title.includes(suffix)) c.title = c.title.replace(suffix, '');
+      }
       return { data: re(d) };
+    }
     case 'addCourse':
       d.courses.push(op.course);
       return { data: re(d), message: `已加入每周固定课「${op.course.title}」` };

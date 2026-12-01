@@ -265,6 +265,16 @@ export type Intent =
       date?: string | null; // YYYY-MM-DD for single-day cancellation
       allMatching?: boolean | null;
     }
+  | {
+      type: 'delete_event';
+      eventId?: string | null;
+      matchTitle?: string | null;
+      subject?: string | null;
+      date?: string | null; // YYYY-MM-DD
+      ddlType?: 'exam' | 'assignment' | null;
+      allMatching?: boolean | null;
+    }
+  | { type: 'delete_task'; target: string }
   | { type: 'query'; scope: 'today' | 'tomorrow' | 'urgent' | 'week' }
   | { type: 'grade'; subject: string; score: number; max?: number | null; note?: string | null }
   | { type: 'chat'; text?: string; reply?: string | null };

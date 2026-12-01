@@ -202,7 +202,12 @@ export function aiContext(d: AppData, now: Date): string {
     if (!arr.includes(label)) arr.push(label);
     bySubj.set(k, arr);
   }
-  const ddl = deadlinesIn(d, now, to).map((e) => `${e.title} @${fmtNice(dueTime(e))}`);
+  const ddl = deadlinesIn(d, addDays(now, -2), addDays(now, 30))
+    .slice(0, 30)
+    .map((e) => {
+      const dt = dueTime(e);
+      return `[${e.id}] ${fmtDate(dt)} ${e.allDay ? '全天' : fmtHM(dt)} ${e.title} (${e.ddlType ?? 'ddl'}${e.subject ? `, subj=${e.subject}` : ''})`;
+    });
   const tasks = d.tasks.filter((t) => t.status === 'pending').map((t) => `[${t.id}] ${t.title}${t.subject ? ` (${t.subject})` : ''}`);
   const subjects = d.settings.subjects.map((s) => `${s.name}=${s.aliases.slice(0, 3).join('/')}`);
   const wdOrder = (w: number) => (w === 0 ? 7 : w);
@@ -216,7 +221,7 @@ export function aiContext(d: AppData, now: Date): string {
     ...(d.settings.periods?.length ? [`school periods: ${d.settings.periods.map((p, i) => `P${i + 1} ${p.start}-${p.end}`).join(', ')}`] : []),
     `weekly courses: ${weekly.join(' | ') || 'none'}`,
     `classes next 7d: ${[...bySubj].map(([k, v]) => `${k}: ${v.slice(0, 8).join(',')}`).join(' | ') || 'none'}`,
-    `ManageBac DDL: ${ddl.slice(0, 8).join(' | ') || 'none'}`,
+    `exams & DDLs: ${ddl.join(' | ') || 'none'}`,
     `pending tasks: ${tasks.slice(0, 15).join(' | ') || 'none'}`,
   ].join('\n');
 }
@@ -354,6 +359,28 @@ export function sanitizeIntents(raw: unknown): Intent[] {
         }
         break;
       }
+      case 'delete_event': {
+        const eventId = s(r.eventId);
+        const matchTitle = s(r.matchTitle);
+        const subject = s(r.subject);
+        const date = s(r.date);
+        const ddlType = r.ddlType === 'exam' || r.ddlType === 'assignment' ? r.ddlType : null;
+        if (eventId || matchTitle || subject || ddlType || (date && /^\d{4}-\d{2}-\d{2}$/.test(date))) {
+          out.push({
+            type: 'delete_event',
+            eventId,
+            matchTitle,
+            subject,
+            date: date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null,
+            ddlType,
+            allMatching: !!r.allMatching,
+          });
+        }
+        break;
+      }
+      case 'delete_task':
+        if (s(r.target)) out.push({ type: 'delete_task', target: s(r.target)! });
+        break;
       case 'query':
         out.push({ type: 'query', scope: ['today', 'tomorrow', 'urgent', 'week'].includes(r.scope) ? r.scope : 'today' });
         break;
@@ -582,6 +609,64 @@ function applyIntent(d: AppData, it: Intent, now: Date): { data: AppData; line?:
     }
     case 'add_exam':
       return addExam(d, it, now);
+    case 'delete_event': {
+      let targets: CalEvent[] = [];
+      if (it.eventId) {
+        const exact = d.events.find((e) => e.id === it.eventId);
+        if (exact) targets = [exact];
+      }
+      if (!targets.length) {
+        const needle = it.matchTitle?.trim().toLowerCase() ?? '';
+        const subjNeedle = it.subject ? (resolveCourseSubject(it.subject, it.subject, S.subjects) ?? it.subject).toLowerCase() : null;
+        const matched = d.events.filter((e) => {
+          if (it.ddlType && e.ddlType !== it.ddlType) return false;
+          if (!it.ddlType && e.kind !== 'deadline') return false;
+          if (it.date && fmtDate(dueTime(e)) !== it.date && fmtDate(new Date(e.start)) !== it.date) return false;
+          if (subjNeedle) {
+            const es = (e.subject ?? '').toLowerCase();
+            if (es !== subjNeedle && !e.title.toLowerCase().includes(subjNeedle)) return false;
+          }
+          if (needle) {
+            const t = e.title.toLowerCase();
+            const es = (e.subject ?? '').toLowerCase();
+            if (!t.includes(needle) && !es.includes(needle)) return false;
+          }
+          return true;
+        });
+        matched.sort((a, b) => a.start.localeCompare(b.start));
+        targets = it.allMatching ? matched : matched.slice(0, 1);
+      }
+      if (!targets.length) {
+        return { data: d, line: `🤔 没找到要删掉的考试或 DDL${it.matchTitle ? `「${it.matchTitle}」` : ''}。` };
+      }
+      const ids = new Set(targets.map((e) => e.id));
+      d.events = d.events.filter((e) => !ids.has(e.id));
+      for (const removed of targets) {
+        if (removed.ddlType === 'exam') {
+          const suffix = ` · ${removed.title}`;
+          for (const c of d.events) if (c.kind === 'class' && c.title.includes(suffix)) c.title = c.title.replace(suffix, '');
+        }
+      }
+      const desc = targets
+        .slice(0, 6)
+        .map((e) => `${fmtDate(dueTime(e)).slice(5)}「${e.title}」`)
+        .join('、');
+      return { data: d, line: `🗑 已去掉 ${targets.length} 条考试/DDL：${desc}${targets.length > 6 ? '…' : ''}，课表和排程已更新。` };
+    }
+    case 'delete_task': {
+      if (it.target === 'all') {
+        const count = d.tasks.filter((t) => t.status === 'pending').length;
+        const pendingIds = new Set(d.tasks.filter((t) => t.status === 'pending').map((t) => t.id));
+        d.tasks = d.tasks.filter((t) => !pendingIds.has(t.id));
+        d.blocks = d.blocks.filter((b) => !pendingIds.has(b.taskId));
+        return { data: d, line: count ? `🗑 已删除全部 ${count} 个待办任务。` : '目前没有待办任务。' };
+      }
+      const t = findTask(d, it.target, now);
+      if (!t) return { data: d, line: `🤔 没找到要删除的任务「${it.target}」。` };
+      d.tasks = d.tasks.filter((x) => x.id !== t.id);
+      d.blocks = d.blocks.filter((b) => b.taskId !== t.id);
+      return { data: d, line: `🗑 已删除任务「${t.title}」，空出的时间已重新排程。` };
+    }
     case 'grade': {
       const subject = subjectDef(it.subject, S.subjects)?.name ?? matchSubject(it.subject, S.subjects) ?? it.subject;
       const def = subjectDef(subject, S.subjects);
@@ -700,5 +785,7 @@ Intent shapes:
 - {"type":"query","scope":"today|tomorrow|urgent|week"}
 - {"type":"grade","subject":"subject name","score":number,"max":number|null (5 for AP exam, 7 for IB, 1600 for SAT, 100 for school quiz/test unless stated),"note":"测验/模考/考试 or null"}
 - {"type":"add_exam","title":"short name, e.g. 物理月考","subject":"one of the subject names or null","date":"YYYY-MM-DD","start":"HH:MM or null","end":"HH:MM or null"} — a test/exam/月考/quiz happening at a time (one item per subject). Use "school periods" for P1/P2…; with only a weekday, start=null (the planner uses that subject's class that day); with a weekday and no date, the nearest upcoming one.
+- {"type":"delete_event","eventId":"id from exams & DDLs or null","matchTitle":"keywords like 月考 or null","subject":"subject name or null","date":"YYYY-MM-DD or null","ddlType":"exam"|"assignment"|null,"allMatching":bool} — remove/cancel existing exam(s), 月考, quiz, or DDL(s). Always prefer exact eventId(s) from "exams & DDLs"; to remove multiple exams (e.g. "把月考都去掉" / "删掉所有考试"), emit one delete_event per eventId or set allMatching=true with ddlType="exam".
+- {"type":"delete_task","target":"task id from pending tasks, or keywords, or \\"all\\""} — permanently delete pending task(s) without marking complete.
 - {"type":"chat","reply":"one short sentence in the user's language saying what you could not do, or null"} for anything else.
 Rules: deadline only when the user states one ("周五前", "明晚8点前"); "今晚" sets tonight=true and deadline today at the sleep time. "最靠前的任务" → target "first". Grade reports never change targets. Use 24h times.`;

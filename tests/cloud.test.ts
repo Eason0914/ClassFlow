@@ -327,5 +327,75 @@ describe('cloud multi-user auth, isolation & security', () => {
     const added = d.courses.find((c) => c.title === 'AP Art History');
     expect(added).toMatchObject({ weekday: 5, start: '15:00', end: '16:15', kind: 'school', location: 'Art 201' });
     expect(d.settings.subjects.some((s) => s.name === 'AP Art History')).toBe(true);
+
+    // 4. Add exams, verify aiContext exposes their IDs, then delete by eventId and batch delete_event + delete_task
+    const r4 = await handleMessage(d, '周三物理月考，周五微积分月考', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [
+          { type: 'add_exam', title: '物理月考', subject: 'AP Physics C', date: '2026-12-02', start: '13:30', end: '14:45' },
+          { type: 'add_exam', title: '微积分月考', subject: 'AP Calculus BC', date: '2026-12-04', start: '08:00', end: '09:15' },
+        ],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r4.data;
+    const examEvents = d.events.filter((e) => e.ddlType === 'exam');
+    expect(examEvents).toHaveLength(2);
+    const ctxWithExams = aiContext(d, now);
+    expect(ctxWithExams).toContain(`[${examEvents[0].id}]`);
+    expect(ctxWithExams).toContain('物理月考');
+
+    // Remove first exam by exact ID, then batch-remove remaining exams
+    const r5 = await handleMessage(d, '把物理月考去掉', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [{ type: 'delete_event', eventId: examEvents[0].id }],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r5.data;
+    expect(d.events.filter((e) => e.ddlType === 'exam')).toHaveLength(1);
+
+    const r6 = await handleMessage(d, '把剩下的月考都删掉', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [{ type: 'delete_event', ddlType: 'exam', allMatching: true }],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r6.data;
+    expect(d.events.filter((e) => e.ddlType === 'exam')).toHaveLength(0);
+
+    // Add a task and delete it via delete_task
+    const r7 = await handleMessage(d, '今晚背 30 分钟单词', { now, channel: 'app', sender: null });
+    d = r7.data;
+    expect(d.tasks).toHaveLength(1);
+    const r8 = await handleMessage(d, '删掉背单词任务', {
+      now,
+      channel: 'app',
+      sender: null,
+      ai: async () => ({
+        intents: [{ type: 'delete_task', target: d.tasks[0].id }],
+        tokensIn: 10,
+        tokensOut: 10,
+        provider: 'openai',
+      }),
+    });
+    d = r8.data;
+    expect(d.tasks).toHaveLength(0);
+    expect(d.blocks).toHaveLength(0);
   });
 });
