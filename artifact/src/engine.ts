@@ -373,6 +373,18 @@ export function sanitizeIntents(raw: unknown): Intent[] {
   return out;
 }
 
+function resolveCourseSubject(rawSubj: string | null | undefined, title: string, subjects: AppData['settings']['subjects']): string | null {
+  const explicit = rawSubj?.trim();
+  if (explicit) {
+    const exact = subjects.find((s) => s.name.toLowerCase() === explicit.toLowerCase());
+    if (exact) return exact.name;
+    // Keep distinct explicit AP/IB/Honors course names (e.g. "AP Art History") instead of collapsing via generic aliases like "history".
+    if (/^(ap|ib|honors)\s+/i.test(explicit)) return explicit;
+    return matchSubject(explicit, subjects) ?? explicit;
+  }
+  return matchSubject(title, subjects);
+}
+
 function findMatchingCourses(
   d: AppData,
   q: { courseId?: string | null; matchTitle?: string | null; matchWeekday?: number | null; matchStart?: string | null; allMatching?: boolean | null },
@@ -470,10 +482,10 @@ function applyIntent(d: AppData, it: Intent, now: Date): { data: AppData; line?:
       return { data: d, line: `↷ 已把 ${targets.map((t) => `「${t.title}」`).join('、')} 推到 ${fmtNice(until, now)} 之后，空出来的时间先让你歇会儿。` };
     }
     case 'add_course': {
-      const resolvedSubj = (it.subject && (subjectDef(it.subject, S.subjects)?.name ?? matchSubject(it.subject, S.subjects))) || matchSubject(it.title, S.subjects);
-      const subject = resolvedSubj || it.subject?.trim() || (it.kind === 'school' ? it.title.trim() : 'SAT');
+      const resolvedSubj = resolveCourseSubject(it.subject, it.title, S.subjects);
+      const subject = resolvedSubj || (it.kind === 'school' ? it.title.trim() : 'SAT');
       if (hmToMin(it.end) <= hmToMin(it.start)) return { data: d, line: `🤔 课的结束时间 ${it.end} 早于开始 ${it.start}，没加上。` };
-      if (!subjectDef(subject, S.subjects)) {
+      if (!subjectDef(subject, d.settings.subjects)) {
         d.settings.subjects = ensureSubjectsForNames(d.settings.subjects, [subject], d.settings.curriculum ?? 'ap');
       }
       const kind = it.kind === 'school' ? 'school' : 'external';
@@ -502,7 +514,7 @@ function applyIntent(d: AppData, it: Intent, now: Date): { data: AppData; line?:
         }
         if (it.title) c.title = it.title;
         if (it.subject) {
-          const subj = subjectDef(it.subject, S.subjects)?.name ?? matchSubject(it.subject, S.subjects) ?? it.subject;
+          const subj = resolveCourseSubject(it.subject, it.title ?? c.title, d.settings.subjects) ?? it.subject;
           if (!subjectDef(subj, d.settings.subjects)) {
             d.settings.subjects = ensureSubjectsForNames(d.settings.subjects, [subj], d.settings.curriculum ?? 'ap');
           }
