@@ -31,6 +31,7 @@ export type Op =
   | { t: 'wipeSchoolClasses' }
   | { t: 'wipeTasks' }
   | { t: 'setCurriculum'; curriculum: Curriculum }
+  | { t: 'completeOnboarding'; curriculum?: Curriculum; sleepStart?: string; wakeTime?: string }
   | { t: 'settings'; settings: AppSettings }
   | { t: 'sound'; on: boolean }
   | { t: 'target'; target: Target }
@@ -169,6 +170,16 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
       d.settings.curriculum = op.curriculum;
       d.settings.subjects = subjectsForCurriculum(op.curriculum);
       return { data: re(d), message: `已切换为 ${op.curriculum.toUpperCase()} × SAT 课程体系` };
+    }
+    case 'completeOnboarding': {
+      d.settings.needsOnboarding = false;
+      if (op.curriculum && op.curriculum !== d.settings.curriculum) {
+        d.settings.curriculum = op.curriculum;
+        d.settings.subjects = subjectsForCurriculum(op.curriculum);
+      }
+      if (op.sleepStart && /^\d{2}:\d{2}$/.test(op.sleepStart)) d.settings.sleepStart = op.sleepStart;
+      if (op.wakeTime && /^\d{2}:\d{2}$/.test(op.wakeTime)) d.settings.wakeTime = op.wakeTime;
+      return { data: re(d) };
     }
     case 'settings':
       d.settings = op.settings;

@@ -87,6 +87,7 @@ export function emptyData(curriculum: Curriculum = 'ib'): AppData {
 
 export function cloudInitialData(now = new Date()): AppData {
   const d = emptyData('ap');
+  d.settings.needsOnboarding = true;
   d.messages.push({
     id: 'm_welcome',
     role: 'assistant',

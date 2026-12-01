@@ -8,6 +8,7 @@ import { DoodleLayer } from '../../artifact/src/components/Doodle.tsx';
 import { BlockModal, elapsedMin, EventModal, FocusCard, MoodModal, Toast, type FocusState } from '../../artifact/src/components/Modals.tsx';
 import { SettingsModal, type AuthControls, type ServerControls, type SettingsActions } from '../../artifact/src/components/Settings.tsx';
 import { TimetableImportModal } from '../../artifact/src/components/TimetableImportModal.tsx';
+import { OnboardingModal } from '../../artifact/src/components/OnboardingModal.tsx';
 import { pageTurn, setSound, stamp, tick } from '../../artifact/src/lib/sfx.ts';
 import { DayPoster, isoWeek, SidePanel, WeekStrip } from './schedule.tsx';
 import { GradeTiles, TimeReport } from './grades.tsx';
@@ -19,6 +20,7 @@ type Modal =
   | { kind: 'event'; ev: CalEvent }
   | { kind: 'settings' }
   | { kind: 'importTimetable' }
+  | { kind: 'onboarding' }
   | { kind: 'mood'; minutes: number; taskId: string }
   | null;
 const MARKERS = [
@@ -101,7 +103,10 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
         setPersistMode(r.persistMode);
         setDoodles(r.doodles);
         if (r.server) setServerInfo(r.server);
-        if (r.data) setData(r.data);
+        if (r.data) {
+          setData(r.data);
+          if (r.data.settings?.needsOnboarding) setModal({ kind: 'onboarding' });
+        }
       } catch (e: any) {
         say(`读取数据失败：${e?.message ?? e}`);
       }
@@ -343,6 +348,18 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
   const modalEl = (() => {
     if (!modal) return null;
     if (modal.kind === 'settings') return <SettingsModal data={data} persistMode={persistMode} aiAvailable={aiAvailable} onClose={() => setModal(null)} act={act} server={serverControls} />;
+    if (modal.kind === 'onboarding')
+      return (
+        <OnboardingModal
+          data={data}
+          username={auth?.username}
+          canImportTimetable={!!backend.server}
+          onFinish={({ curriculum: cur, sleepStart, wakeTime, openImport }) => {
+            void run({ t: 'completeOnboarding', curriculum: cur, sleepStart, wakeTime }, true);
+            setModal(openImport && backend.server ? { kind: 'importTimetable' } : null);
+          }}
+        />
+      );
     if (modal.kind === 'importTimetable')
       return backend.server ? (
         <TimetableImportModal

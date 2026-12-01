@@ -190,13 +190,25 @@ describe('cloud multi-user auth, isolation & security', () => {
     const agent = request.agent(app);
     await agent.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'APStudent', password: 'password123' }).expect(201);
 
-    // Brand new cloud user starts clean with AP curriculum and zero demo tasks
+    // Brand new cloud user starts clean with AP curriculum, zero demo tasks, and onboarding enabled
     const st0 = (await agent.get('/api/state').expect(200)).body;
     expect(st0.data.demo).toBe(false);
     expect(st0.data.tasks).toHaveLength(0);
     expect(st0.data.courses).toHaveLength(0);
     expect(st0.data.settings.curriculum).toBe('ap');
+    expect(st0.data.settings.needsOnboarding).toBe(true);
     expect(st0.data.settings.subjects.some((s: any) => s.name === 'AP Calculus BC')).toBe(true);
+
+    // Completing onboarding persists needsOnboarding=false and saves sleep/wake settings
+    const ob = await agent
+      .post('/api/op')
+      .send({ t: 'completeOnboarding', curriculum: 'ap', sleepStart: '23:30', wakeTime: '06:45' })
+      .expect(200);
+    expect(ob.body.data.settings.needsOnboarding).toBe(false);
+    expect(ob.body.data.settings.sleepStart).toBe('23:30');
+    expect(ob.body.data.settings.wakeTime).toBe('06:45');
+    const stAfterOb = (await agent.get('/api/state').expect(200)).body;
+    expect(stAfterOb.data.settings.needsOnboarding).toBe(false);
 
     // Importing timetable replaces school courses, auto-adds custom AP subjects, and keeps school classes non-external (blue)
     const imp = await agent

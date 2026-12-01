@@ -138,6 +138,8 @@ export interface ModelPrice {
 export interface Settings {
   /** Curriculum preset ('ap' or 'ib'). */
   curriculum?: Curriculum;
+  /** True only for newly created cloud accounts until they finish or dismiss the onboarding guide. */
+  needsOnboarding?: boolean;
   /** Optional school bell schedule (P1, P2, …) so chat can understand "周五 p5". */
   periods?: TimeRange[];
   sleepStart: string;
