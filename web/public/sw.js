@@ -1,7 +1,12 @@
 // ClassFlow service worker: app shell offline, API always from the network.
-const CACHE = 'classflow-shell-v3';
+const CACHE = 'classflow-shell-v4';
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icons/icon.svg'])).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches
+      .open(CACHE)
+      .then((c) => c.addAll(['/', '/manifest.webmanifest', '/icons/icon.svg', '/fonts/anton-400.woff2', '/fonts/space-mono-400.woff2', '/fonts/space-mono-700.woff2']))
+      .then(() => self.skipWaiting()),
+  );
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

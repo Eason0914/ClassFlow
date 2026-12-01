@@ -509,8 +509,8 @@ function ServerAiTab({ data, act, server }: { data: AppData; act: SettingsAction
         <label className="field" style={{ flex: '0 1 170px' }}>
           解析方式
           <select id="sv-provider" value={f.provider} onChange={(e) => setF({ ...f, provider: e.target.value as typeof f.provider })}>
+            <option value="openai">OpenAI 兼容接口（DeepSeek / 国内直连）</option>
             <option value="gemini">Google Gemini</option>
-            <option value="openai">OpenAI 兼容接口</option>
             <option value="none">只用本地规则</option>
           </select>
         </label>

@@ -277,6 +277,7 @@ function mountStatic(app: express.Express, staticDir?: string) {
         maxAge: '1h',
         setHeaders: (r, p) => {
           if (p.endsWith('sw.js') || p.endsWith('index.html')) r.setHeader('Cache-Control', 'no-cache');
+          else if (p.endsWith('.woff2') || p.includes(`${path.sep}assets${path.sep}`)) r.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         },
       }),
     );
