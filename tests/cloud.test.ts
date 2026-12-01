@@ -116,7 +116,7 @@ describe('cloud multi-user auth, isolation & security', () => {
     process.env.CLASSFLOW_MULTIUSER = '1';
     process.env.OPENAI_API_KEY = 'sk-server-shared-secret';
     process.env.OPENAI_BASE_URL = 'https://api.deepseek.com/v1';
-    process.env.OPENAI_MODEL = 'deepseek-chat';
+    process.env.OPENAI_MODEL = 'deepseek-flash';
     process.env.CLASSFLOW_SHARED_BUDGET_USD = '2';
 
     const { app } = setupCloud();
@@ -127,7 +127,7 @@ describe('cloud multi-user auth, isolation & security', () => {
     const r1 = await agent.put('/api/server').send({ budgetUsd: 999, openaiModel: 'deepseek-reasoner' }).expect(200);
     expect(r1.body.server.sharedAi.active).toBe(true);
     expect(r1.body.server.effectiveBudgetUsd).toBe(2);
-    expect(r1.body.server.openaiModel).toBe('deepseek-chat');
+    expect(r1.body.server.openaiModel).toBe('deepseek-flash');
 
     // If user points openaiBaseUrl to a custom server without setting their own key, server key MUST NOT be used
     const cfg = cloudDefaultConfig();

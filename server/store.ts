@@ -53,7 +53,8 @@ export function defaultConfig(): ServerConfig {
       'gemini-3.5-flash-lite': { in: 0.1, out: 0.4 },
       'gpt-4.1-mini': { in: 0.4, out: 1.6 },
       'deepseek-chat': { in: 0.28, out: 0.42 },
-      'deepseek-flash': { in: 0.14, out: 0.28 },
+      'deepseek-flash': { in: 0.3, out: 1.2 },
+      'deepseek-v4-flash': { in: 0.3, out: 1.2 },
       'deepseek-reasoner': { in: 0.55, out: 2.19 },
     },
     exportToken: crypto.randomBytes(18).toString('base64url'),
@@ -67,7 +68,7 @@ export function cloudDefaultConfig(): ServerConfig {
   const providerEnv = process.env.CLASSFLOW_DEFAULT_PROVIDER;
   const provider = providerEnv === 'gemini' || providerEnv === 'openai' || providerEnv === 'none' ? providerEnv : 'openai';
   const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.deepseek.com/v1').trim();
-  const model = (process.env.OPENAI_MODEL || 'deepseek-chat').trim();
+  const model = (process.env.OPENAI_MODEL || 'deepseek-flash').trim();
   const budgetCap = Number(process.env.CLASSFLOW_SHARED_BUDGET_USD);
   return {
     ...d,

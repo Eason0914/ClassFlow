@@ -27,7 +27,7 @@ export function sharedOpenAiBase(): string {
 }
 
 export function sharedOpenAiModel(): string {
-  return (process.env.OPENAI_MODEL || 'deepseek-chat').trim();
+  return (process.env.OPENAI_MODEL || 'deepseek-flash').trim();
 }
 
 export function sharedBudgetCap(): number | null {
@@ -170,12 +170,27 @@ function sdkError(e: any) {
 }
 
 async function callOpenAI(base: string, apiKey: string, model: string, prompt: string) {
-  const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, temperature: 0.1, max_tokens: 900, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
-    signal: AbortSignal.timeout(25_000),
-  });
+  const send = (withJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model,
+      temperature: 0.1,
+      max_tokens: 1500,
+      messages: [{ role: 'user', content: prompt }],
+    };
+    if (withJsonFormat) body.response_format = { type: 'json_object' };
+    return fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(25_000),
+    });
+  };
+  let res = await send(true);
+  if (res.status === 400) {
+    const txt = await res.text().catch(() => '');
+    if (/response_format|json_object/i.test(txt)) res = await send(false);
+    else throw Object.assign(new Error(`OpenAI 兼容接口 HTTP 400`), { code: 'http_400' });
+  }
   if (!res.ok) throw Object.assign(new Error(`OpenAI 兼容接口 HTTP ${res.status}`), { code: `http_${res.status}` });
   const j: any = await res.json();
   return { intents: parseJson(j.choices?.[0]?.message?.content ?? ''), tokensIn: j.usage?.prompt_tokens ?? 0, tokensOut: j.usage?.completion_tokens ?? 0 };
