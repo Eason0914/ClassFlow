@@ -11,6 +11,65 @@ import { uid } from './time.ts';
 
 export const nodeParse: ParseFn = (text, sub, subjects, from, to) => parseIcs(text, sub, subjects, { from, to });
 
+const UNDO_DIRECT_RE = /^(?:帮我|请)?(?:撤销|撤回|回溯|还原|恢复)(?:上一步|刚才(?:的)?(?:操作|改动|课表|删(?:掉)?的课|删(?:掉)?的考试|删除))?[！!。.]*$|^undo$/i;
+
+function coreFingerprint(d: AppData): string {
+  return JSON.stringify({
+    demo: d.demo,
+    settings: d.settings,
+    subscriptions: d.subscriptions,
+    events: d.events,
+    courses: d.courses,
+    tasks: d.tasks,
+    blocks: d.blocks,
+    grades: d.grades,
+    targets: d.targets,
+    logs: d.logs,
+  });
+}
+
+function opHistoryLabel(op: Op): string | null {
+  switch (op.t) {
+    case 'sound':
+    case 'completeOnboarding':
+      return null;
+    case 'deleteTask':
+      return '删除任务';
+    case 'deleteEvent':
+      return '删除日程/考试';
+    case 'addCourse':
+      return `添加周课：${op.course.title}`;
+    case 'removeCourse':
+      return '删除每周固定课';
+    case 'importTimetable':
+      return `导入课表（${op.courses.length} 节）`;
+    case 'wipeSchoolClasses':
+      return '清空全部校内课';
+    case 'wipeTasks':
+      return '清空全部任务';
+    case 'wipe':
+      return '彻底清空成空白';
+    case 'resetDemo':
+      return '重置为演示数据';
+    case 'setCurriculum':
+      return `切换课程体系：${op.curriculum.toUpperCase()}`;
+    case 'removeSub':
+      return '移除日历订阅';
+    case 'importIcs':
+      return `导入日历：${op.name}`;
+    case 'moveBlock':
+      return '调整任务时间';
+    case 'complete':
+      return '完成任务';
+    case 'addGrade':
+      return `记录成绩：${op.subject}`;
+    case 'settings':
+      return '修改设置';
+    default:
+      return `操作：${op.t}`;
+  }
+}
+
 export class NotebookService {
   private chain: Promise<unknown> = Promise.resolve();
   private seedDemo: boolean;
@@ -49,16 +108,90 @@ export class NotebookService {
 
   op(op: Op) {
     return this.serial(() => {
-      const r = applyOp(this.data(), op, this.env());
-      if (!r.error) this.store.saveData(r.data);
+      const before = this.data();
+      const beforeFp = coreFingerprint(before);
+      const r = applyOp(before, op, this.env());
+      if (!r.error) {
+        const label = opHistoryLabel(op);
+        if (label && coreFingerprint(r.data) !== beforeFp) {
+          this.store.pushHistory(label, before, this.clock());
+        }
+        this.store.saveData(r.data);
+      }
       return { ...r, rev: this.store.rev };
+    });
+  }
+
+  private applyUndoSteps(cur: AppData, steps: number, targetId?: string): { data: AppData; restoredLabel: string } | null {
+    let entry = null;
+    if (targetId) {
+      entry = this.store.popHistory(targetId);
+    } else {
+      for (let i = 0; i < Math.max(1, steps); i++) {
+        const popped = this.store.popHistory();
+        if (!popped) break;
+        entry = popped;
+      }
+    }
+    if (!entry) return null;
+    const restored: AppData = {
+      ...entry.data,
+      messages: cur.messages,
+      usage: cur.usage,
+    };
+    return { data: replan(restored, this.clock()), restoredLabel: entry.label };
+  }
+
+  undo(targetId?: string) {
+    return this.serial(() => {
+      const cur = this.data();
+      const res = this.applyUndoSteps(cur, 1, targetId);
+      if (!res) return { data: cur, error: '没有可撤销的历史记录了', rev: this.store.rev };
+      this.store.saveData(res.data);
+      return { data: res.data, message: `↩ 已撤销「${res.restoredLabel}」，课表和日程已恢复`, rev: this.store.rev };
     });
   }
 
   chat(text: string, channel: 'app' | 'wechat', sender: string | null): Promise<ChatOutcome & { rev: number }> {
     return this.serial(async () => {
+      const now = this.clock();
+      const before = this.data();
+      // Instant local undo for direct rollback commands (0 AI latency, works even offline/without key)
+      if (UNDO_DIRECT_RE.test(text.trim())) {
+        const u = this.applyUndoSteps(before, 1);
+        const next = u ? u.data : { ...before, messages: [...before.messages] };
+        const reply = u ? `↩️ 已回溯到「${u.restoredLabel}」之前的状态，课表和任务已恢复。` : '目前没有可回溯的历史记录了。';
+        next.messages = [
+          ...next.messages,
+          { id: uid('m_'), role: 'user' as const, text, channel, sender, ts: now.toISOString(), parser: null },
+          { id: uid('m_'), role: 'assistant' as const, text: reply, channel, sender: null, ts: new Date(now.getTime() + 1).toISOString(), parser: 'rules' as const },
+        ].slice(-80);
+        this.store.saveData(next);
+        return { data: next, reply, parser: 'rules', intents: [{ type: 'undo', steps: 1 }], rev: this.store.rev };
+      }
+
+      const beforeFp = coreFingerprint(before);
       const { ai, off } = makeAi(this.store);
-      const r = await handleMessage(this.data(), text, { now: this.clock(), channel, sender, ai });
+      const r = await handleMessage(before, text, { now, channel, sender, ai });
+
+      // If AI parsed an explicit undo intent (e.g. "哎呀刚才删错了，把物理课恢复回来")
+      const undoIntent = r.intents.find((i): i is Extract<(typeof r.intents)[number], { type: 'undo' }> => i.type === 'undo');
+      if (undoIntent) {
+        const u = this.applyUndoSteps(before, undoIntent.steps ?? 1);
+        const next = u ? u.data : r.data;
+        const reply = u ? `↩️ 已回溯到「${u.restoredLabel}」之前的状态，课表和任务已恢复。` : '目前没有可回溯的历史记录了。';
+        next.messages = [
+          ...before.messages,
+          { id: uid('m_'), role: 'user' as const, text, channel, sender, ts: now.toISOString(), parser: null },
+          { id: uid('m_'), role: 'assistant' as const, text: reply, channel, sender: null, ts: new Date(now.getTime() + 1).toISOString(), parser: r.parser },
+        ].slice(-80);
+        this.store.saveData(next);
+        return { ...r, data: next, reply, note: r.note ?? off, rev: this.store.rev };
+      }
+
+      if (coreFingerprint(r.data) !== beforeFp) {
+        this.store.pushHistory(`对话：${text.trim().slice(0, 22)}`, before, now);
+      }
       this.store.saveData(r.data);
       return { ...r, note: r.note ?? off, rev: this.store.rev };
     });

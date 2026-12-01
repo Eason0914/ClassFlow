@@ -381,6 +381,9 @@ export function sanitizeIntents(raw: unknown): Intent[] {
       case 'delete_task':
         if (s(r.target)) out.push({ type: 'delete_task', target: s(r.target)! });
         break;
+      case 'undo':
+        out.push({ type: 'undo', steps: Math.max(1, Math.min(5, Math.round(n(r.steps) ?? 1))) });
+        break;
       case 'query':
         out.push({ type: 'query', scope: ['today', 'tomorrow', 'urgent', 'week'].includes(r.scope) ? r.scope : 'today' });
         break;
@@ -687,6 +690,7 @@ function applyIntent(d: AppData, it: Intent, now: Date): { data: AppData; line?:
         line: `📝 已记入 ${subject} ${fmtScore(it.score, max)}${it.note ? `（${it.note}）` : ''} · 目标分 ${fmtScore(target.target, tMax)} 保持不变${below ? `，${gap} → 该科待办自动提权 +${w?.boost ?? 4}` : ' · 达标啦 🎉'}`,
       };
     }
+    case 'undo':
     case 'query':
     case 'chat':
       return { data: d };
@@ -787,5 +791,6 @@ Intent shapes:
 - {"type":"add_exam","title":"short name, e.g. 物理月考","subject":"one of the subject names or null","date":"YYYY-MM-DD","start":"HH:MM or null","end":"HH:MM or null"} — a test/exam/月考/quiz happening at a time (one item per subject). Use "school periods" for P1/P2…; with only a weekday, start=null (the planner uses that subject's class that day); with a weekday and no date, the nearest upcoming one.
 - {"type":"delete_event","eventId":"id from exams & DDLs or null","matchTitle":"keywords like 月考 or null","subject":"subject name or null","date":"YYYY-MM-DD or null","ddlType":"exam"|"assignment"|null,"allMatching":bool} — remove/cancel existing exam(s), 月考, quiz, or DDL(s). Always prefer exact eventId(s) from "exams & DDLs"; to remove multiple exams (e.g. "把月考都去掉" / "删掉所有考试"), emit one delete_event per eventId or set allMatching=true with ddlType="exam".
 - {"type":"delete_task","target":"task id from pending tasks, or keywords, or \\"all\\""} — permanently delete pending task(s) without marking complete.
+- {"type":"undo","steps":1} — rollback the most recent timetable/exam/task change when the user asks to undo/revert/recover a deleted class or mistake (e.g. "撤销", "撤回", "恢复刚才删的课", "删错了帮我还原").
 - {"type":"chat","reply":"one short sentence in the user's language saying what you could not do, or null"} for anything else.
 Rules: deadline only when the user states one ("周五前", "明晚8点前"); "今晚" sets tonight=true and deadline today at the sleep time. "最靠前的任务" → target "first". Grade reports never change targets. Use 24h times.`;

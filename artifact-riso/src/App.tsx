@@ -155,6 +155,7 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
         return r.error;
       }
       setData(r.data);
+      if (r.server) setServerInfo(r.server);
       if (r.message && !quiet) say(r.message);
       return null;
     } catch (e: any) {
@@ -167,6 +168,7 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
     try {
       const r = await backend.chat(dataRef.current, text, channel, sender);
       setData(r.data);
+      if (r.server) setServerInfo(r.server);
       if (r.intents.some((i) => i.type === 'grade')) stamp();
       if (r.note) say(r.note);
       return r;
@@ -175,6 +177,24 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
       throw e;
     } finally {
       setBusy(false);
+    }
+  };
+  const undo = async (id?: string) => {
+    if (!backend.server) return '当前模式不支持回溯';
+    try {
+      const r = await backend.server.undo(id);
+      if (r.error) {
+        say(`⚠️ ${r.error}`);
+        return r.error;
+      }
+      setData(r.data);
+      if (r.server) setServerInfo(r.server);
+      if (r.message) say(r.message);
+      return null;
+    } catch (e: any) {
+      const msg = e?.message ?? String(e);
+      say(`⚠️ ${msg}`);
+      return msg;
     }
   };
 
@@ -290,6 +310,7 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
             setServerInfo(next);
             setAiAvailable(next.provider !== 'none' && (next.provider === 'gemini' ? next.keySet.gemini : next.keySet.openai));
           },
+          undo,
         }
       : undefined;
 
@@ -484,6 +505,15 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
               {tool && strokes.length > 0 && (
                 <button className="tool" onClick={() => { setDoodles((d) => ({ ...d, [doodleKey]: [] })); backend.saveDoodle(doodleKey, []); }}>
                   清空涂鸦
+                </button>
+              )}
+              {backend.server && (serverInfo?.history?.length ?? 0) > 0 && (
+                <button
+                  className="tool"
+                  onClick={() => void undo()}
+                  title={`撤销「${serverInfo!.history![0].label}」（共 ${serverInfo!.history!.length} 步可回溯）`}
+                >
+                  ↩ 撤销
                 </button>
               )}
               {backend.server && (

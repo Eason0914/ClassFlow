@@ -58,12 +58,14 @@ export interface ServerControls {
     month: { calls: number; tokensIn: number; tokensOut: number; costUsd: number };
     exportPath: string;
     syncIntervalMin: number;
+    history?: { id: string; ts: string; label: string }[];
     wechat: { secret: string; whitelist: string[]; webhookPath: string };
   };
   auth?: AuthControls;
   addSubscription: (name: string, kind: Subscription['kind'], url: string) => Promise<string | null>;
   syncAll: () => Promise<string | null>;
   save: (patch: Record<string, unknown>) => Promise<void>;
+  undo?: (id?: string) => Promise<string | null>;
 }
 
 const rangesToText = (r: TimeRange[]) => r.map((x) => `${x.start}-${x.end}`).join(', ');
@@ -775,6 +777,31 @@ function DataTab({ data, act, persistMode, server }: { data: AppData; act: Setti
           .ics 预览（{ics.split('BEGIN:VEVENT').length - 1} 个事件）
           <textarea id="ics-out" ref={area} readOnly value={ics} />
         </label>
+      )}
+      {server?.undo && (server.info.history?.length ?? 0) > 0 && (
+        <>
+          <h5 style={{ marginTop: 16 }}>操作回溯（最近 {server.info.history!.length} 步）</h5>
+          <p className="note">AI 误删课表、误清任务或导入错课表时，点下面任意一条即可直接恢复到该操作之前的状态（对话记录会保留）。</p>
+          <ul className="list" style={{ maxHeight: 200, overflow: 'auto' }}>
+            {server.info.history!.map((h) => (
+              <li key={h.id} style={{ ['--c' as any]: CRAYON.P1 }}>
+                <div>
+                  {h.label}
+                  <small>{new Date(h.ts).toLocaleString('zh-CN', { hour12: false })}</small>
+                </div>
+                <button
+                  className="btn-ink"
+                  onClick={async () => {
+                    const err = await server.undo!(h.id);
+                    setMsg(err ? `⚠️ ${err}` : `✓ 已回溯到「${h.label}」之前`);
+                  }}
+                >
+                  恢复到此步之前
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {(act.backup || act.restore) && (
         <>

@@ -410,4 +410,49 @@ describe('cloud multi-user auth, isolation & security', () => {
     expect(d.tasks).toHaveLength(0);
     expect(d.blocks).toHaveLength(0);
   });
+
+  it('records SQLite undo snapshots and rolls back deleted courses via POST /api/undo and chatbox', async () => {
+    const { app } = setupCloud();
+    const agent = request.agent(app);
+    await agent.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'UndoUser', password: 'password123' }).expect(201);
+
+    // Import 2 school courses
+    const imp = await agent
+      .post('/api/op')
+      .send({
+        t: 'importTimetable',
+        replaceSchool: true,
+        courses: [
+          { title: 'AP Calculus BC', subject: 'AP Calculus BC', weekday: 1, start: '08:00', end: '09:15', location: 'R201', kind: 'school' },
+          { title: 'AP Physics C', subject: 'AP Physics C', weekday: 3, start: '10:00', end: '11:15', location: 'Lab 2', kind: 'school' },
+        ],
+      })
+      .expect(200);
+    expect(imp.body.data.courses).toHaveLength(2);
+    const physId = imp.body.data.courses.find((c: any) => c.title === 'AP Physics C').id;
+
+    // Delete Physics course via op, then undo via POST /api/undo
+    const del = await agent.post('/api/op').send({ t: 'removeCourse', id: physId }).expect(200);
+    expect(del.body.data.courses).toHaveLength(1);
+    expect(del.body.server.history[0].label).toContain('删除每周固定课');
+
+    const undone = await agent.post('/api/undo').send({}).expect(200);
+    expect(undone.body.data.courses).toHaveLength(2);
+    expect(undone.body.data.courses.some((c: any) => c.title === 'AP Physics C')).toBe(true);
+
+    // Delete again, run a pure query (must NOT pollute history), then recover right from chatbox
+    const del2 = await agent.post('/api/op').send({ t: 'removeCourse', id: physId }).expect(200);
+    expect(del2.body.data.courses).toHaveLength(1);
+    const histBeforeQuery = del2.body.server.history.length;
+
+    const q = await agent.post('/api/chat').send({ text: '今天有什么安排？' }).expect(200);
+    expect(q.body.server.history.length).toBe(histBeforeQuery);
+
+    const chatUndo = await agent.post('/api/chat').send({ text: '恢复刚才删的课' }).expect(200);
+    expect(chatUndo.body.reply).toContain('已回溯');
+    expect(chatUndo.body.data.courses).toHaveLength(2);
+    expect(chatUndo.body.data.courses.some((c: any) => c.title === 'AP Physics C')).toBe(true);
+    // Chat messages are preserved
+    expect(chatUndo.body.data.messages.some((m: any) => m.text === '恢复刚才删的课')).toBe(true);
+  });
 });

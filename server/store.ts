@@ -79,6 +79,18 @@ export function cloudDefaultConfig(): ServerConfig {
   };
 }
 
+export interface HistoryMeta {
+  id: string;
+  ts: string;
+  label: string;
+}
+
+export interface HistoryEntry extends HistoryMeta {
+  data: Omit<AppData, 'messages'>;
+}
+
+const MAX_HISTORY = 15;
+
 export class Store {
   db: DatabaseSync;
   rev = 0;
@@ -148,6 +160,37 @@ export class Store {
   }
   saveConfig(c: ServerConfig) {
     this.put('config', c);
+  }
+
+  private loadHistory(): HistoryEntry[] {
+    const h = this.get<HistoryEntry[]>('history');
+    return Array.isArray(h) ? h : [];
+  }
+
+  historyList(): HistoryMeta[] {
+    return this.loadHistory().map(({ id, ts, label }) => ({ id, ts, label }));
+  }
+
+  pushHistory(label: string, before: AppData, now = new Date()): void {
+    const { messages: _ignored, ...rest } = before;
+    const entry: HistoryEntry = {
+      id: `h_${crypto.randomBytes(5).toString('hex')}`,
+      ts: now.toISOString(),
+      label: label.slice(0, 60),
+      data: JSON.parse(JSON.stringify(rest)),
+    };
+    const next = [entry, ...this.loadHistory()].slice(0, MAX_HISTORY);
+    this.put('history', next);
+  }
+
+  popHistory(targetId?: string): HistoryEntry | null {
+    const list = this.loadHistory();
+    if (!list.length) return null;
+    const idx = targetId ? list.findIndex((x) => x.id === targetId) : 0;
+    if (idx < 0) return null;
+    const target = list[idx];
+    this.put('history', list.slice(idx + 1));
+    return target;
   }
 
   addUsage(provider: string, model: string, tin: number, tout: number, cost: number, now = new Date()) {

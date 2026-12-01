@@ -277,6 +277,7 @@ export type Intent =
       allMatching?: boolean | null;
     }
   | { type: 'delete_task'; target: string }
+  | { type: 'undo'; steps?: number | null }
   | { type: 'query'; scope: 'today' | 'tomorrow' | 'urgent' | 'week' }
   | { type: 'grade'; subject: string; score: number; max?: number | null; note?: string | null }
   | { type: 'chat'; text?: string; reply?: string | null };

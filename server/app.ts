@@ -86,6 +86,7 @@ export function publicServerInfo(
     prices: cfg.prices,
     exportPath: calendarSubscribe ? `/api/calendar/export.ics?token=${encodeURIComponent(cfg.exportToken)}` : '/api/calendar/export.ics',
     syncIntervalMin: cfg.syncIntervalMin,
+    history: store.historyList(),
     wechat: feat.wechat ? { secret: cfg.wechat.secret, whitelist: cfg.wechat.whitelist, webhookPath: WEBHOOK_PATH } : { secret: '', whitelist: [], webhookPath: '' },
   };
 }
@@ -116,7 +117,16 @@ function mountNotebookRoutes(
       const op = req.body as Op;
       if (!op || typeof op.t !== 'string') return fail(res, new Error('缺少 op'), 400);
       const r = await resolve(req).svc.op(op);
-      res.status(r.error ? 422 : 200).json(r);
+      res.status(r.error ? 422 : 200).json({ ...r, server: info(req) });
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+  app.post('/api/undo', async (req, res) => {
+    try {
+      const id = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : undefined;
+      const r = await resolve(req).svc.undo(id);
+      res.status(r.error ? 422 : 200).json({ ...r, server: info(req) });
     } catch (e) {
       fail(res, e);
     }
@@ -125,7 +135,8 @@ function mountNotebookRoutes(
     const text = String(req.body?.text ?? '').trim();
     if (!text) return fail(res, new Error('消息是空的'), 400);
     try {
-      res.json(await resolve(req).svc.chat(text.slice(0, 1000), 'app', null));
+      const r = await resolve(req).svc.chat(text.slice(0, 1000), 'app', null);
+      res.json({ ...r, server: info(req) });
     } catch (e) {
       fail(res, e);
     }

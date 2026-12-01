@@ -15,6 +15,7 @@ export interface ChatReply {
   parser: string;
   intents: Intent[];
   note?: string;
+  server?: ServerInfo;
 }
 
 export interface ServerInfo {
@@ -37,6 +38,7 @@ export interface ServerInfo {
   prices: Record<string, { in: number; out: number }>;
   exportPath: string;
   syncIntervalMin: number;
+  history?: { id: string; ts: string; label: string }[];
   wechat: { secret: string; whitelist: string[]; webhookPath: string };
 }
 
@@ -62,7 +64,7 @@ export interface Backend {
   mode: 'artifact' | 'server';
   initial(): AppData;
   load(): Promise<{ data: AppData | null; doodles: Record<string, Stroke[]>; persistMode: string; server?: ServerInfo }>;
-  op(cur: AppData, op: Op): Promise<{ data: AppData; error?: string; message?: string }>;
+  op(cur: AppData, op: Op): Promise<{ data: AppData; error?: string; message?: string; server?: ServerInfo }>;
   chat(cur: AppData, text: string, channel: 'app' | 'wechat', sender: string | null): Promise<ChatReply>;
   saveDoodle(key: string, strokes: Stroke[]): void;
   aiAvailable(): Promise<boolean>;
@@ -78,6 +80,7 @@ export interface Backend {
     saveSettings(p: ServerPatch): Promise<ServerInfo>;
     testWebhook(sender: string, secret: string, text: string): Promise<{ status: number; body: unknown }>;
     parseTimetable(input: { images?: string[]; text?: string }): Promise<{ courses: ImportedCourseItem[]; notes: string[]; model: string }>;
+    undo(id?: string): Promise<{ data: AppData; error?: string; message?: string; server?: ServerInfo }>;
   };
 }
 
@@ -162,7 +165,7 @@ export function serverBackend(opts?: { onUnauthorized?: () => void }): Backend {
       return { data: r.data, doodles: r.doodles, persistMode: 'server', server: r.server };
     },
     async op(_cur, op) {
-      return track(await api<{ data: AppData; error?: string; message?: string; rev: number }>('/api/op', { method: 'POST', body: JSON.stringify(op) }));
+      return track(await api<{ data: AppData; error?: string; message?: string; server?: ServerInfo; rev: number }>('/api/op', { method: 'POST', body: JSON.stringify(op) }));
     },
     async chat(_cur, text) {
       return track(await api<ChatReply & { rev: number }>('/api/chat', { method: 'POST', body: JSON.stringify({ text }) }));
@@ -219,6 +222,7 @@ export function serverBackend(opts?: { onUnauthorized?: () => void }): Backend {
       saveSettings: (p) => api<{ server: ServerInfo }>('/api/server', { method: 'PUT', body: JSON.stringify(p) }).then((r) => r.server),
       testWebhook: (sender, secret, text) => api('/api/wechat/test', { method: 'POST', body: JSON.stringify({ sender, secret, text }) }),
       parseTimetable: (input) => api('/api/timetable/parse', { method: 'POST', body: JSON.stringify(input) }),
+      undo: (id) => api<{ data: AppData; error?: string; message?: string; server?: ServerInfo; rev: number }>('/api/undo', { method: 'POST', body: JSON.stringify(id ? { id } : {}) }).then((r) => track(r)),
     },
   };
 }
