@@ -50,8 +50,8 @@ export function ImportHubModal(props: {
 }
 
 // ============================================================================ Tab 1: ManageBac Bundle (Tasks + Exams + Grades)
-const MAX_MB_IMAGES = 6;
-const MAX_PDF_TEXT_PAGES = 12;
+const MAX_MB_IMAGES = 16;
+const MAX_PDF_TEXT_PAGES = 50;
 
 function ManageBacBundlePane(props: {
   subjects: string[];
@@ -122,6 +122,17 @@ function ManageBacBundlePane(props: {
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable = !!target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
+      const plain = e.clipboardData?.getData('text/plain') ?? '';
+      // Never hijack webpage Ctrl+A / Ctrl+C text pastes as images (pages often include icons/avatars in clipboard items)
+      if (plain.trim()) {
+        if (!inEditable) {
+          e.preventDefault();
+          setRawText((cur) => (cur.trim() ? `${cur.trim()}\n\n${plain}` : plain));
+        }
+        return;
+      }
       const items = e.clipboardData?.items;
       if (!items) return;
       const imgs: File[] = [];
@@ -191,7 +202,7 @@ function ManageBacBundlePane(props: {
         <br />
         1. <strong>最省事（推荐）</strong>：打开 ManageBac 的 <code>Tasks &amp; Units</code> / <code>Upcoming</code> / <code>Gradebook</code>，按 <strong>Ctrl+A / Cmd+A → Ctrl+C</strong> 全选复制，直接粘到下面（已出分的进成绩单，未提交/即将截止的自动进待办并排程）；
         <br />
-        2. <strong>或传文件</strong>：直接上传 ManageBac 成绩单 <strong>PDF</strong>（自动读最多 12 页）、<strong>截图</strong>（支持 Ctrl+V 粘贴）或 <strong>CSV</strong>。
+        2. <strong>或传文件</strong>：直接上传 ManageBac 成绩单 <strong>PDF</strong>（不限字数，自动读多页文字）、<strong>截图</strong>（支持 Ctrl+V 粘贴）或 <strong>CSV</strong>。
       </div>
 
       <div className="frow" style={{ marginTop: 10, alignItems: 'center' }}>
@@ -262,13 +273,18 @@ function ManageBacBundlePane(props: {
       )}
 
       <label className="field" style={{ marginTop: 10 }}>
-        直接粘贴 ManageBac 页面全文（不用删菜单杂字，可连续粘贴多门课）
+        直接粘贴 ManageBac 页面全文（不限字数，超长内容自动分段提取，不用删菜单杂字）
         <textarea
           rows={4}
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
           placeholder="在 ManageBac 作业/成绩页按 Ctrl+A / Cmd+A → Ctrl+C 粘到这里。AI 会自动把「未交作业 / 即将考试」排进日程，把「已出分数（94%、46/50、6/7、A- 等）」收进学情版。"
         />
+        {rawText.trim().length > 0 && (
+          <span style={{ fontSize: 11, color: 'var(--k-soft)' }}>
+            已粘贴 {rawText.trim().length.toLocaleString()} 字（无字数限制{rawText.trim().length > 65000 ? '，将自动分段识别' : ''}）
+          </span>
+        )}
       </label>
 
       <div className="actions" style={{ marginTop: 10 }}>
@@ -514,7 +530,7 @@ function ManageBacBundlePane(props: {
 }
 
 // ============================================================================ Tab 2: Timetable (Master Grade + Elective Picker)
-const MAX_TT_IMAGES = 4;
+const MAX_TT_IMAGES = 10;
 
 function TimetablePane(props: {
   subjects: string[];
@@ -567,6 +583,17 @@ function TimetablePane(props: {
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable = !!target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable);
+      const plain = e.clipboardData?.getData('text/plain') ?? '';
+      // Never hijack webpage Ctrl+A / Ctrl+C text pastes as images (pages often include icons/avatars in clipboard items)
+      if (plain.trim()) {
+        if (!inEditable) {
+          e.preventDefault();
+          setRawText((cur) => (cur.trim() ? `${cur.trim()}\n\n${plain}` : plain));
+        }
+        return;
+      }
       const items = e.clipboardData?.items;
       if (!items) return;
       const imgs: File[] = [];

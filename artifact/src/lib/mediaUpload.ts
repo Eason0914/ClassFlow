@@ -67,8 +67,7 @@ async function extractPageText(page: any): Promise<string> {
     return [...lines.entries()]
       .sort((a, b) => b[0] - a[0])
       .map(([, items]) => items.sort((a, b) => a.x - b.x).map((i) => i.str).join(' | '))
-      .join('\n')
-      .slice(0, 8000);
+      .join('\n');
   } catch {
     return '';
   }

@@ -174,7 +174,7 @@ async function callOpenAI(base: string, apiKey: string, model: string, prompt: s
     const body: Record<string, unknown> = {
       model,
       temperature: 0.1,
-      max_tokens: 3000,
+      max_tokens: 4096,
       messages: [{ role: 'user', content: prompt }],
     };
     if (withJsonFormat) body.response_format = { type: 'json_object' };
@@ -182,7 +182,7 @@ async function callOpenAI(base: string, apiKey: string, model: string, prompt: s
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(25_000),
+      signal: AbortSignal.timeout(45_000),
     });
   };
   let res = await send(true);
@@ -464,7 +464,7 @@ function validateMediaAndBudget(store: Store, images: string[], rawText: string,
   if (images.length > maxImages) throw new Error(`一次最多上传 ${maxImages} 张图片/页面`);
   for (const img of images) {
     if (!DATA_URL_RE.test(img)) throw new Error('图片格式不支持，请使用 PNG / JPG / WebP');
-    if (img.length > 6_500_000) throw new Error('单张图片过大，请压缩后再试');
+    if (img.length > 12_000_000) throw new Error('单张图片过大，请压缩后再试');
   }
   const cfg = store.config();
   if (cfg.provider === 'none') throw new Error('AI 解析已关闭，请先在「设置 → AI 解析与额度」开启');
@@ -476,6 +476,37 @@ function validateMediaAndBudget(store: Store, images: string[], rawText: string,
   }
   const model = images.length ? visionModelFor(target) : target.model;
   return { cfg, target, model };
+}
+
+/** Split arbitrarily long pasted ManageBac text into clean newline-aligned chunks (carrying page header context). */
+export function splitTextIntoChunks(text: string, maxChunkChars = 65_000): string[] {
+  if (text.length <= maxChunkChars) return [text];
+  const header = text.slice(0, 1200).trim();
+  const lines = text.split('\n');
+  const chunks: string[] = [];
+  let cur = '';
+  for (const line of lines) {
+    const piece = line.length > maxChunkChars ? line.slice(0, maxChunkChars) : line;
+    const prefix = chunks.length > 0 && !cur ? `[Page Header Context]\n${header}\n---\n` : '';
+    if (cur && cur.length + piece.length + 1 > maxChunkChars) {
+      chunks.push(cur);
+      cur = `[Page Header Context]\n${header}\n---\n${piece}`;
+    } else {
+      cur = cur ? `${cur}\n${piece}` : `${prefix}${piece}`;
+    }
+  }
+  if (cur.trim()) chunks.push(cur);
+  return chunks.length ? chunks : [text];
+}
+
+function inferDefaultSubjectFromText(text: string, knownSubjects: string[]): string {
+  const head = text.slice(0, 3000);
+  const headLow = head.toLowerCase();
+  for (const s of knownSubjects) {
+    if (s.length >= 3 && headLow.includes(s.toLowerCase())) return s;
+  }
+  const m = /\b((?:Pre-)?AP\s+[A-Za-z0-9 &/-]{2,32}|IB\s+[A-Za-z0-9 &/-]{2,32})\b/.exec(head);
+  return m ? m[1].trim() : '';
 }
 
 async function callMultimodalAi(
@@ -502,7 +533,7 @@ async function callMultimodalAi(
     const res = await client.models.generateContent({
       model,
       contents: [{ role: 'user', parts }],
-      config: { ...(jsonMode ? { responseMimeType: 'application/json' } : {}), temperature: 0.05, maxOutputTokens: 8192 },
+      config: { ...(jsonMode ? { responseMimeType: 'application/json' } : {}), temperature: 0.05, maxOutputTokens: 16384 },
     });
     const u = res.usageMetadata ?? {};
     contentText = res.text ?? '';
@@ -513,11 +544,11 @@ async function callMultimodalAi(
     const msgContent: any = images.length
       ? [{ type: 'text', text: prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
       : prompt;
-    const call = async (withJsonFormat: boolean) => {
+    const call = async (withJsonFormat: boolean, maxTokens: number) => {
       const body: Record<string, unknown> = {
         model,
         temperature: 0.05,
-        max_tokens: 8192,
+        max_tokens: maxTokens,
         messages: [{ role: 'user', content: msgContent }],
       };
       if (withJsonFormat) body.response_format = { type: 'json_object' };
@@ -525,21 +556,35 @@ async function callMultimodalAi(
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(75_000),
+        signal: AbortSignal.timeout(120_000),
       });
     };
-    let res = await call(jsonMode);
-    if (jsonMode && res.status === 400) {
+    let useJson = jsonMode;
+    let maxTok = 16384;
+    let res = await call(useJson, maxTok);
+    if (res.status === 400) {
+      const errText = await res.text().catch(() => '');
+      if (/max_tokens/i.test(errText)) {
+        maxTok = 8192;
+        res = await call(useJson, maxTok);
+      } else if (useJson && /response_format|json_object/i.test(errText)) {
+        useJson = false;
+        res = await call(false, maxTok);
+      } else {
+        throw new Error(`AI 解析接口返回 HTTP 400：${errText.slice(0, 200) || '请检查输入或模型配置'}`);
+      }
+    }
+    if (res.status === 400 && useJson) {
       const errText = await res.text().catch(() => '');
       if (/response_format|json_object/i.test(errText)) {
-        res = await call(false);
+        res = await call(false, maxTok);
       } else {
-        throw new Error(`视觉识别接口返回 HTTP 400：${errText.slice(0, 180) || '当前模型可能不支持图片输入'}`);
+        throw new Error(`AI 解析接口返回 HTTP 400：${errText.slice(0, 200) || '请检查输入或模型配置'}`);
       }
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`视觉识别接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 140)}` : ''}`);
+      throw new Error(`AI 解析接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 180)}` : ''}`);
     }
     const j: any = await res.json();
     contentText = String(j.choices?.[0]?.message?.content ?? '');
@@ -559,7 +604,7 @@ export async function parseTimetableWithAi(
   const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
   const rawText = String(input.text ?? '').trim();
   const selectedCourses = String(input.selectedCourses ?? '').trim();
-  const { cfg, target, model } = validateMediaAndBudget(store, images, rawText, 4, '请上传课表截图/PDF 或粘贴课表文本');
+  const { cfg, target, model } = validateMediaAndBudget(store, images, rawText, 12, '请上传课表截图/PDF 或粘贴课表文本');
 
   const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
   const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
@@ -591,7 +636,7 @@ export async function parseTimetableWithAi(
     `- Map "subj" to one of [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT'}] when clearly matching; otherwise use a clean concise subject name.`,
     `- Skip empty cells, Free Period, Lunch, Lunch Time, Break, Recess, 午休, 课间. Set "k":"external" only for weekend/after-school tutoring (default school).`,
     ...selectionRules,
-    ...(rawText ? [`\nExtracted / pasted timetable text (use exact names & times from this when aligned with the image):\n${rawText.slice(0, 20000)}`] : []),
+    ...(rawText ? [`\nExtracted / pasted timetable text (use exact names & times from this when aligned with the image):\n${rawText}`] : []),
   ].join('\n');
 
   const attempt1 = await invokeModel(gridPrompt, true);
@@ -622,7 +667,7 @@ export async function parseTimetableWithAi(
       `- Third column: concise course name (omit teacher name). Fourth column: room/location (blank if none).`,
       ...(selectedCourses ? [`- ONLY keep the student's selected tracks [${selectedCourses}] from multi-option cells, plus mandatory single-option classes.`] : []),
       `- Skip Lunch, Break, Free Period, 午休, 课间, empty cells. Output ONLY the lines, no markdown header or explanation.`,
-      ...(rawText ? [`\nReference text:\n${rawText.slice(0, 15000)}`] : []),
+      ...(rawText ? [`\nReference text:\n${rawText}`] : []),
     ].join('\n');
     const attempt2 = await invokeModel(fallbackPrompt, false);
     courses = parsePipeTimetable(attempt2.contentText);
@@ -750,7 +795,7 @@ function parseScorePair(rawScore: unknown, rawMax: unknown): { score: number; ma
 
   if (score == null && typeof rawScore === 'string') {
     const t = rawScore.trim();
-    const frac = /(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/.exec(t);
+    const frac = /(\d+(?:\.\d+)?)\s*(?:\/|out\s+of)\s*(\d+(?:\.\d+)?)/i.exec(t);
     if (frac) {
       score = Number(frac[1]);
       if (max == null) max = Number(frac[2]);
@@ -760,13 +805,19 @@ function parseScorePair(rawScore: unknown, rawMax: unknown): { score: number; ma
         score = Number(pct[1]);
         if (max == null) max = 100;
       } else {
-        const lg = /^([A-DF][+-]?)$/i.exec(t);
-        if (lg) {
-          const mapped = LETTER_GRADE_MAP[lg[1].toUpperCase()];
-          if (mapped != null) {
-            score = mapped;
-            max = 100;
-            letterNote = lg[1].toUpperCase();
+        const lvl = /^(?:level|ib|grade)\s*(\d+(?:\.\d+)?)$/i.exec(t);
+        if (lvl) {
+          score = Number(lvl[1]);
+          if (max == null) max = score <= 7 ? 7 : 100;
+        } else {
+          const lg = /^([A-DF][+-]?)(?:\s|\(|$)/i.exec(t);
+          if (lg) {
+            const mapped = LETTER_GRADE_MAP[lg[1].toUpperCase()];
+            if (mapped != null) {
+              score = mapped;
+              max = 100;
+              letterNote = lg[1].toUpperCase();
+            }
           }
         }
       }
@@ -804,8 +855,7 @@ export function normalizeParsedGrades(
     if (!item || typeof item !== 'object') continue;
     const rawSubj = String((item as any).subject ?? (item as any).subj ?? (item as any).course ?? '').trim();
     const isGenericSubj = !rawSubj || /^(?:unknown|n\/a|none|course|class|subject|未指定|未知)$/i.test(rawSubj);
-    const subject = (isGenericSubj ? defSubj : rawSubj).slice(0, 80);
-    if (!subject) continue;
+    const subject = (isGenericSubj ? defSubj || '未分类课程' : rawSubj).slice(0, 80);
 
     const pair = parseScorePair(
       (item as any).score ?? (item as any).s ?? (item as any).grade ?? (item as any).mark,
@@ -937,78 +987,90 @@ export async function parseGradesWithAi(
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  const { cfg, target, model } = validateMediaAndBudget(store, images, cleanedText, 6, '请粘贴 ManageBac 页面文字，或上传成绩单 PDF / 截图');
+  const { cfg, target, model } = validateMediaAndBudget(store, images, cleanedText, 20, '请粘贴 ManageBac 页面文字，或上传成绩单 PDF / 截图');
 
   const today = input.today || new Date().toISOString().slice(0, 10);
   const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
-  const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
-  const defSubj = input.defaultSubject?.trim() || '';
-  const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, model, images, prompt, jsonMode);
+  const subjectList = input.subjects ?? [];
+  const knownSubjects = subjectList.slice(0, 30).join(', ');
+  const defSubj = input.defaultSubject?.trim() || inferDefaultSubjectFromText(cleanedText, subjectList);
 
-  const jsonPrompt = [
-    `You extract a student's historical grades from ManageBac pages (Tasks & Units / Gradebook / Term Reports), Report Card PDFs, CSV tables, or screenshots (${curriculumLabel} curriculum).`,
-    `Today's date is ${today}.`,
-    `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
-    `{"grades":[{"d":"2026-10-18","subj":"AP Calculus BC","s":46,"m":50,"n":"Unit 3 Test"}],"notes":[]}`,
-    `Rules:`,
-    `- Extract EVERY graded assignment, quiz, test, lab, essay, mock exam, or term grade.`,
-    `- SKIP ungraded / N/A / Not Submitted / Pending / Future items without an actual score, and ignore page navigation chrome, sidebar menus, or teacher comments.`,
-    `- Score formats: "46/50" -> s:46,m:50; "94%" -> s:94,m:100; "6/7" -> s:6,m:7; "5/5" -> s:5,m:5; SAT "1510" -> s:1510,m:1600; TOEFL "108/120" -> s:108,m:120.`,
-    `- If ONLY a letter grade exists (no numeric score/percentage), map A+->98, A->95, A-->91, B+->88, B->85, B-->81, C+->78, C->75, C-->71, D->65, F->50 with m:100 and include the letter in "n" (e.g. "Term 1 (A-)").`,
-    `- Keep historical date "d" in "YYYY-MM-DD" (if only month/day is shown, infer the most likely academic year relative to ${today}; if no date at all, use "${today}").`,
-    `- Keep "n" concise (task/exam title, max 40 chars). Never put unescaped quotes or newlines in JSON strings.`,
-    `- Map "subj" to one of [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT, TOEFL'}] when clearly matching; otherwise keep the distinct clean course name (e.g. "AP Art History").`,
-    ...(defSubj ? [`- Default subject when rows do not explicitly show a subject name: "${defSubj}".`] : []),
-    ...(cleanedText ? [`\nManageBac / Report text:\n${cleanedText.slice(0, 36000)}`] : []),
-  ].join('\n');
+  const textChunks = cleanedText ? splitTextIntoChunks(cleanedText, 65_000) : [''];
+  const allGrades: ParsedGradeItem[] = [];
+  const notes: string[] = [];
 
-  const attempt1 = await invokeModel(jsonPrompt, true);
-  let grades: ParsedGradeItem[] = [];
-  let notes: string[] = [];
-  let recovered = false;
+  for (let ci = 0; ci < textChunks.length; ci++) {
+    const chunkText = textChunks[ci];
+    const chunkImages = ci === 0 ? images : [];
+    const chunkModel = chunkImages.length ? visionModelFor(target) : target.model;
+    const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, chunkModel, chunkImages, prompt, jsonMode);
 
-  try {
-    const parsed1 = parseGradeJson(attempt1.contentText);
-    recovered = parsed1.recovered;
-    grades = normalizeParsedGrades(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
-    if (Array.isArray(parsed1.data?.notes)) {
-      notes = parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5);
-    }
-  } catch {
-    grades = parsePipeGrades(attempt1.contentText, { defaultDate: today, defaultSubject: defSubj });
-  }
-
-  // Attempt 2: Plain pipe-separated lines fallback (immune to JSON syntax errors on huge pastes)
-  if (!grades.length) {
-    const fallbackPrompt = [
-      `Extract EVERY graded item from this ManageBac / grade report as plain lines, ONE grade per line, EXACT format:`,
-      `2026-10-18 | Subject Name | 46/50 | Task Title`,
+    const jsonPrompt = [
+      `You extract a student's historical grades from ManageBac pages (Tasks & Units / Gradebook / Term Reports), Report Card PDFs, CSV tables, or screenshots (${curriculumLabel} curriculum).`,
+      `Today's date is ${today}.`,
+      `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
+      `{"grades":[{"d":"2026-10-18","subj":"AP Calculus BC","s":46,"m":50,"n":"Unit 3 Test"}],"notes":[]}`,
       `Rules:`,
-      `- Column 1: date YYYY-MM-DD (use ${today} if unknown).`,
-      `- Column 2: subject name${defSubj ? ` (use "${defSubj}" if not shown)` : ''}.`,
-      `- Column 3: score/max (e.g. 46/50, 94/100, 6/7, 5/5, 1510/1600).`,
-      `- Column 4: concise assignment/exam title.`,
-      `- Skip ungraded / N/A / pending tasks. Output ONLY the lines, no markdown header or commentary.`,
-      ...(cleanedText ? [`\nText:\n${cleanedText.slice(0, 30000)}`] : []),
+      `- Extract EVERY graded assignment, quiz, test, lab, essay, mock exam, or term grade.`,
+      `- SKIP ungraded / N/A / Not Submitted / Pending / Future items without an actual score, and ignore page navigation chrome, sidebar menus, or teacher comments.`,
+      `- Score formats: "46/50" -> s:46,m:50; "94%" -> s:94,m:100; "6/7" -> s:6,m:7; "5/5" -> s:5,m:5; SAT "1510" -> s:1510,m:1600; TOEFL "108/120" -> s:108,m:120.`,
+      `- If ONLY a letter grade exists (no numeric score/percentage), map A+->98, A->95, A-->91, B+->88, B->85, B-->81, C+->78, C->75, C-->71, D->65, F->50 with m:100 and include the letter in "n" (e.g. "Term 1 (A-)").`,
+      `- Keep historical date "d" in "YYYY-MM-DD" (if only month/day is shown, infer the most likely academic year relative to ${today}; if no date at all, use "${today}").`,
+      `- Keep "n" concise (task/exam title, max 40 chars). Never put unescaped quotes or newlines in JSON strings.`,
+      `- Map "subj" to one of [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT, TOEFL'}] when clearly matching; otherwise keep the distinct clean course name (e.g. "AP Art History").`,
+      ...(defSubj ? [`- Default subject when rows do not explicitly show a subject name: "${defSubj}".`] : []),
+      ...(chunkText ? [`\nManageBac / Report text:\n${chunkText}`] : []),
     ].join('\n');
-    const attempt2 = await invokeModel(fallbackPrompt, false);
-    grades = parsePipeGrades(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
-    if (!grades.length) {
-      try {
-        grades = normalizeParsedGrades(parseGradeJson(attempt2.contentText).data, { defaultDate: today, defaultSubject: defSubj });
-      } catch {
-        /* still empty */
+
+    const attempt1 = await invokeModel(jsonPrompt, true);
+    let grades: ParsedGradeItem[] = [];
+    let recovered = false;
+
+    try {
+      const parsed1 = parseGradeJson(attempt1.contentText);
+      recovered = parsed1.recovered;
+      grades = normalizeParsedGrades(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
+      if (Array.isArray(parsed1.data?.notes)) {
+        notes.push(...parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 3));
       }
+    } catch {
+      grades = parsePipeGrades(attempt1.contentText, { defaultDate: today, defaultSubject: defSubj });
     }
-    if (grades.length) notes.push('成绩列表较长，已自动切换逐行文本模式提取完成，请在预览表核对');
-  } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
-    notes.push('内容较长，已自动修复并提取出以上成绩，请核对是否有漏项');
+
+    if (!grades.length) {
+      const fallbackPrompt = [
+        `Extract EVERY graded item from this ManageBac / grade report as plain lines, ONE grade per line, EXACT format:`,
+        `2026-10-18 | Subject Name | 46/50 | Task Title`,
+        `Rules:`,
+        `- Column 1: date YYYY-MM-DD (use ${today} if unknown).`,
+        `- Column 2: subject name${defSubj ? ` (use "${defSubj}" if not shown)` : ''}.`,
+        `- Column 3: score/max (e.g. 46/50, 94/100, 6/7, 5/5, 1510/1600).`,
+        `- Column 4: concise assignment/exam title.`,
+        `- Skip ungraded / N/A / pending tasks. Output ONLY the lines, no markdown header or commentary.`,
+        ...(chunkText ? [`\nText:\n${chunkText}`] : []),
+      ].join('\n');
+      const attempt2 = await invokeModel(fallbackPrompt, false);
+      grades = parsePipeGrades(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
+      if (!grades.length) {
+        try {
+          grades = normalizeParsedGrades(parseGradeJson(attempt2.contentText).data, { defaultDate: today, defaultSubject: defSubj });
+        } catch {
+          /* still empty */
+        }
+      }
+      if (grades.length) notes.push('成绩列表较长，已自动切换逐行文本模式提取完成');
+    } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
+      notes.push('内容较长，已自动修复并提取出以上成绩');
+    }
+    allGrades.push(...grades);
   }
 
-  if (!grades.length) {
+  const merged = normalizeParsedGrades(allGrades, { defaultDate: today, defaultSubject: defSubj });
+  if (textChunks.length > 1 && merged.length) notes.unshift(`粘贴内容较长，已自动分 ${textChunks.length} 段完整识别并合并去重`);
+  if (!merged.length) {
     throw new Error('没能从中识别出带分数的成绩：请确认粘贴的 ManageBac 页面里包含已出分的分数（如 92%、18/20、A-），或在单科页选一下「默认科目」再试');
   }
-  return { grades, notes, model };
+  return { grades: merged, notes: [...new Set(notes)].slice(0, 5), model };
 }
 
 // ---------------------------------------------------------------- Unified ManageBac Bundle Import (Grades + Tasks/Exams)
@@ -1116,21 +1178,24 @@ function parseBundleJson(text: string): { data: any; recovered: boolean } {
   const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
   const i = t.indexOf('{');
   const j = t.lastIndexOf('}');
-  const slice = i >= 0 && j > i ? t.slice(i, j + 1) : t;
+  const a = t.indexOf('[');
+  const b = t.lastIndexOf(']');
+  const slice = i >= 0 && (a < 0 || i < a) && j > i ? t.slice(i, j + 1) : a >= 0 && b > a ? t.slice(a, b + 1) : t;
+  const wrapIfArray = (v: any) => (Array.isArray(v) ? { grades: v, tasks: v, notes: [] } : v);
   try {
-    return { data: JSON.parse(slice), recovered: false };
+    return { data: wrapIfArray(JSON.parse(slice)), recovered: false };
   } catch {
     /* repair */
   }
   const repaired = repairJsonText(slice);
   try {
-    return { data: JSON.parse(repaired), recovered: true };
+    return { data: wrapIfArray(JSON.parse(repaired)), recovered: true };
   } catch {
     /* salvage both grades and tasks */
   }
   const grades = salvageGradeObjects(repaired);
   const tasks: any[] = [];
-  const m = /"tasks"\s*:\s*\[/.exec(repaired);
+  const m = /"(?:tasks|assignments)"\s*:\s*\[/.exec(repaired);
   if (m) {
     const sub = repaired.slice(m.index + m[0].length);
     let depth = 0;
@@ -1184,78 +1249,96 @@ export async function parseManageBacBundleWithAi(
     store,
     images,
     cleanedText,
-    6,
+    20,
     '请粘贴 ManageBac 页面文字，或上传成绩单 / 作业截图、PDF 或 CSV',
   );
 
   const today = input.today || new Date().toISOString().slice(0, 10);
   const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
-  const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
-  const defSubj = input.defaultSubject?.trim() || '';
-  const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, model, images, prompt, jsonMode);
+  const subjectList = input.subjects ?? [];
+  const knownSubjects = subjectList.slice(0, 30).join(', ');
+  const defSubj = input.defaultSubject?.trim() || inferDefaultSubjectFromText(cleanedText, subjectList);
 
-  const jsonPrompt = [
-    `You extract BOTH (1) graded historical scores AND (2) upcoming/pending assignments, homework tasks, and exams from a ManageBac page (Tasks & Units / Upcoming / Calendar / Gradebook), Report Card PDF, CSV, or screenshot (${curriculumLabel} curriculum).`,
-    `Today's date is ${today}.`,
-    `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
-    `{"grades":[{"d":"2026-10-18","subj":"AP Calculus BC","s":46,"m":50,"n":"Unit 3 Test"}],"tasks":[{"t":"Unit 4 Problem Set","subj":"AP Calculus BC","dl":"2026-12-05 23:59","min":60,"k":"assignment"}],"notes":[]}`,
-    `Rules for "grades" (items that ALREADY have an actual score/grade):`,
-    `- Score formats: "46/50"->s:46,m:50; "94%"->s:94,m:100; "6/7"->s:6,m:7; "5/5"->s:5,m:5; SAT "1510"->s:1510,m:1600; TOEFL "108/120"->s:108,m:120.`,
-    `- Letter-only grades: A+->98, A->95, A-->91, B+->88, B->85, B-->81, C+->78, C->75, C-->71, D->65, F->50 (m:100, keep letter in "n").`,
-    `- Keep historical date "d" as "YYYY-MM-DD".`,
-    `Rules for "tasks" (UNGRADED / UPCOMING / NOT-SUBMITTED / DUE-SOON assignments, labs, essays, quizzes, exams):`,
-    `- Include upcoming/pending items whose due date is on or after ${today}, OR clearly marked "Not Submitted / Missing / To Do / Overdue" without a score. Do NOT put already-graded old assignments into "tasks".`,
-    `- "dl": due date "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" (24h).`,
-    `- "min": realistic study/work estimate in minutes (30/45/60/90/120).`,
-    `- "k": "exam" for in-class tests/quizzes/midterms/finals/exams; "assignment" for homework/problem sets/essays/labs/projects.`,
-    `Common rules:`,
-    `- Map "subj" to [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT, TOEFL'}] when clearly matching; otherwise keep distinct clean course name.`,
-    ...(defSubj ? [`- Default subject when rows do not explicitly show a subject name: "${defSubj}".`] : []),
-    `- Ignore navigation menus, sidebars, and long teacher rubrics. Never put unescaped quotes or newlines in JSON strings.`,
-    ...(cleanedText ? [`\nManageBac / Report content:\n${cleanedText.slice(0, 36000)}`] : []),
-  ].join('\n');
+  const textChunks = cleanedText ? splitTextIntoChunks(cleanedText, 65_000) : [''];
+  const allGrades: ParsedGradeItem[] = [];
+  const allTasks: ParsedTaskItem[] = [];
+  const notes: string[] = [];
 
-  const attempt1 = await invokeModel(jsonPrompt, true);
-  let grades: ParsedGradeItem[] = [];
-  let tasks: ParsedTaskItem[] = [];
-  let notes: string[] = [];
-  let recovered = false;
+  for (let ci = 0; ci < textChunks.length; ci++) {
+    const chunkText = textChunks[ci];
+    const chunkImages = ci === 0 ? images : [];
+    const chunkModel = chunkImages.length ? visionModelFor(target) : target.model;
+    const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, chunkModel, chunkImages, prompt, jsonMode);
 
-  try {
-    const parsed1 = parseBundleJson(attempt1.contentText);
-    recovered = parsed1.recovered;
-    grades = normalizeParsedGrades(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
-    tasks = normalizeParsedTasks(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
-    if (Array.isArray(parsed1.data?.notes)) {
-      notes = parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5);
-    }
-  } catch {
-    const b = parsePipeBundle(attempt1.contentText, { defaultDate: today, defaultSubject: defSubj });
-    grades = b.grades;
-    tasks = b.tasks;
-  }
-
-  if (!grades.length && !tasks.length) {
-    const fallbackPrompt = [
-      `Extract EVERY graded score and EVERY upcoming/unsubmitted assignment or exam as plain lines (ONE per line):`,
-      `For grades: GRADE | 2026-10-18 | Subject | 46/50 | Task Title`,
-      `For assignments/exams: TASK | 2026-12-05 23:59 | Subject | 60 | assignment | Task Title`,
-      `(use "exam" instead of "assignment" for in-class tests/quizzes/exams; today is ${today}${defSubj ? `; default subject: "${defSubj}"` : ''}).`,
-      `Output ONLY those lines, no commentary.`,
-      ...(cleanedText ? [`\nText:\n${cleanedText.slice(0, 30000)}`] : []),
+    const jsonPrompt = [
+      `You extract BOTH (1) graded historical scores AND (2) upcoming/pending assignments, homework tasks, and exams from a ManageBac page (Tasks & Units / Upcoming / Calendar / Gradebook), Report Card PDF, CSV, or screenshot (${curriculumLabel} curriculum).`,
+      `Today's date is ${today}.`,
+      `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
+      `{"grades":[{"d":"2026-10-18","subj":"AP Calculus BC","s":46,"m":50,"n":"Unit 3 Test"}],"tasks":[{"t":"Unit 4 Problem Set","subj":"AP Calculus BC","dl":"2026-12-05 23:59","min":60,"k":"assignment"}],"notes":[]}`,
+      `Rules for "grades" (items that ALREADY have an actual score/grade):`,
+      `- Score formats: "46/50"->s:46,m:50; "94%"->s:94,m:100; "6/7"->s:6,m:7; "5/5"->s:5,m:5; SAT "1510"->s:1510,m:1600; TOEFL "108/120"->s:108,m:120.`,
+      `- Letter-only grades: A+->98, A->95, A-->91, B+->88, B->85, B-->81, C+->78, C->75, C-->71, D->65, F->50 (m:100, keep letter in "n").`,
+      `- Keep historical date "d" as "YYYY-MM-DD".`,
+      `Rules for "tasks" (UNGRADED / UPCOMING / NOT-SUBMITTED / DUE-SOON assignments, labs, essays, quizzes, exams):`,
+      `- Include upcoming/pending items whose due date is on or after ${today}, OR clearly marked "Not Submitted / Missing / To Do / Overdue / 未提交" without a score. Do NOT put already-graded old assignments into "tasks".`,
+      `- "dl": due date "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" (24h).`,
+      `- "min": realistic study/work estimate in minutes (30/45/60/90/120).`,
+      `- "k": "exam" for in-class tests/quizzes/midterms/finals/exams; "assignment" for homework/problem sets/essays/labs/projects.`,
+      `Common rules:`,
+      `- Map "subj" to [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT, TOEFL'}] when clearly matching; otherwise keep distinct clean course name.`,
+      ...(defSubj ? [`- Default subject when rows do not explicitly show a subject name: "${defSubj}".`] : []),
+      `- Ignore navigation menus, sidebars, and long teacher rubrics. Never put unescaped quotes or newlines in JSON strings.`,
+      ...(chunkText ? [`\nManageBac / Report content:\n${chunkText}`] : []),
     ].join('\n');
-    const attempt2 = await invokeModel(fallbackPrompt, false);
-    const b = parsePipeBundle(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
-    grades = b.grades;
-    tasks = b.tasks;
-    if (!grades.length && !tasks.length) grades = parsePipeGrades(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
-    if (grades.length || tasks.length) notes.push('内容较长，已自动切换逐行文本模式识别完成，请在下方核对');
-  } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
-    notes.push('内容较长，已自动修复并提取出以上条目，请核对是否有漏项');
+
+    const attempt1 = await invokeModel(jsonPrompt, true);
+    let grades: ParsedGradeItem[] = [];
+    let tasks: ParsedTaskItem[] = [];
+    let recovered = false;
+
+    try {
+      const parsed1 = parseBundleJson(attempt1.contentText);
+      recovered = parsed1.recovered;
+      grades = normalizeParsedGrades(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
+      tasks = normalizeParsedTasks(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
+      if (Array.isArray(parsed1.data?.notes)) {
+        notes.push(...parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 3));
+      }
+    } catch {
+      const b = parsePipeBundle(attempt1.contentText, { defaultDate: today, defaultSubject: defSubj });
+      grades = b.grades;
+      tasks = b.tasks;
+    }
+
+    if (!grades.length && !tasks.length) {
+      const fallbackPrompt = [
+        `Extract EVERY graded score and EVERY upcoming/unsubmitted assignment or exam as plain lines (ONE per line):`,
+        `For grades: GRADE | 2026-10-18 | Subject | 46/50 | Task Title`,
+        `For assignments/exams: TASK | 2026-12-05 23:59 | Subject | 60 | assignment | Task Title`,
+        `(use "exam" instead of "assignment" for in-class tests/quizzes/exams; today is ${today}${defSubj ? `; default subject: "${defSubj}"` : ''}).`,
+        `Output ONLY those lines, no commentary.`,
+        ...(chunkText ? [`\nText:\n${chunkText}`] : []),
+      ].join('\n');
+      const attempt2 = await invokeModel(fallbackPrompt, false);
+      const b = parsePipeBundle(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
+      grades = b.grades;
+      tasks = b.tasks;
+      if (!grades.length && !tasks.length) grades = parsePipeGrades(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
+      if (grades.length || tasks.length) notes.push('内容较长，已自动切换逐行文本模式识别完成');
+    } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
+      notes.push('内容较长，已自动修复并提取出以上条目');
+    }
+    allGrades.push(...grades);
+    allTasks.push(...tasks);
   }
 
-  if (!grades.length && !tasks.length) {
+  const mergedGrades = normalizeParsedGrades(allGrades, { defaultDate: today, defaultSubject: defSubj });
+  const mergedTasks = normalizeParsedTasks(allTasks, { defaultDate: today, defaultSubject: defSubj });
+  if (textChunks.length > 1 && (mergedGrades.length || mergedTasks.length)) {
+    notes.unshift(`粘贴内容较长，已自动分 ${textChunks.length} 段完整提取并合并去重`);
+  }
+  if (!mergedGrades.length && !mergedTasks.length) {
     throw new Error('没能从中识别出成绩或待办作业：请确认粘贴的 ManageBac 页面里包含作业列表或已出分成绩，或在单科页选一下「默认科目」再试');
   }
-  return { grades, tasks, notes, model };
+  return { grades: mergedGrades, tasks: mergedTasks, notes: [...new Set(notes)].slice(0, 5), model };
 }

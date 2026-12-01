@@ -1,5 +1,5 @@
 // ClassFlow service worker: app shell offline, API always from the network.
-const CACHE = 'classflow-shell-v10';
+const CACHE = 'classflow-shell-v11';
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches

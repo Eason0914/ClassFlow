@@ -145,7 +145,7 @@ function mountNotebookRoutes(
     const text = String(req.body?.text ?? '').trim();
     if (!text) return fail(res, new Error('消息是空的'), 400);
     try {
-      const r = await resolve(req).svc.chat(text.slice(0, 1000), 'app', null);
+      const r = await resolve(req).svc.chat(text, 'app', null);
       res.json({ ...r, server: info(req) });
     } catch (e) {
       fail(res, e);
@@ -307,7 +307,7 @@ function mountNotebookRoutes(
       if (!cfg.wechat.whitelist.includes(sender)) return res.status(403).json({ ok: false, error: 'sender not in whitelist' });
       if (!text) return res.status(400).json({ ok: false, error: 'empty message' });
       try {
-        const r = await svc.chat(text.slice(0, 1000), 'wechat', sender);
+        const r = await svc.chat(text, 'wechat', sender);
         res.json({ ok: true, reply: r.reply, parser: r.parser, intents: r.intents.map((i) => i.type), note: r.note });
       } catch (e) {
         res.status(500).json({ ok: false, error: (e as any)?.message ?? String(e) });
@@ -356,7 +356,7 @@ export function createApp(store: Store, opts: { clock?: () => Date; staticDir?: 
   const feat: Features = opts.features ?? { wechat: true, desktop: false, cloud: false, calendarSubscribe: true };
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '20mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   app.get('/api/health', (_req, res) => res.json({ ok: true, mode: feat.desktop ? 'desktop' : 'local' }));
   app.get('/api/auth/me', (_req, res) => res.json({ authRequired: false, user: null }));
@@ -384,7 +384,7 @@ export function createCloudApp(opts: CloudAppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '20mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   const fail = (res: Response, msg: string, code = 400) => res.status(code).json({ error: msg });
   const ipOf = (req: Request) => String(req.ip || req.socket.remoteAddress || 'unknown');

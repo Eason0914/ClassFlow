@@ -15,6 +15,7 @@ import {
   parsePipeTimetable,
   parseTimetableJson,
   resolveAiTarget,
+  splitTextIntoChunks,
   visionModelFor,
 } from '../server/ai.ts';
 import { activeOverlapIndices, applyElectiveChoice, buildConflictGroups } from '../artifact/src/lib/timetableConflicts.ts';
@@ -713,5 +714,28 @@ describe('cloud multi-user auth, isolation & security', () => {
     expect(undone.body.data.grades).toHaveLength(0);
     expect(undone.body.data.tasks).toHaveLength(0);
     expect(undone.body.data.events).toHaveLength(0);
+
+    // 4. Unlimited long text chunking (preserves page header context across chunks) & resilient score/subject fallback
+    const header = 'ManageBac - AP Calculus BC Gradebook';
+    const bodyLine = 'Unit Quiz 1 | Oct 12, 2026 | 19/20 | Completed\n';
+    const giantText = `${header}\n${bodyLine.repeat(2000)}`; // ~94,000 chars
+    const chunks = splitTextIntoChunks(giantText, 30_000);
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+    expect(chunks[1]).toContain(header);
+    expect(chunks[chunks.length - 1]).toContain(header);
+
+    const edgeGrades = normalizeParsedGrades(
+      [
+        { d: '2026-10-15', subj: '', s: '46 out of 50', n: 'Midterm' },
+        { d: '2026-10-16', subj: 'Physics HL', s: 'Level 6', n: 'IA Draft' },
+        { d: '2026-10-17', subj: 'AP English Lang', s: 'A- (Excellent)', n: 'Rhetorical Essay' },
+      ],
+      { defaultDate: '2026-12-01' },
+    );
+    expect(edgeGrades).toEqual([
+      { date: '2026-10-15', subject: '未分类课程', score: 46, max: 50, note: 'Midterm' },
+      { date: '2026-10-16', subject: 'Physics HL', score: 6, max: 7, note: 'IA Draft' },
+      { date: '2026-10-17', subject: 'AP English Lang', score: 91, max: 100, note: 'Rhetorical Essay (A-)' },
+    ]);
   });
 });
