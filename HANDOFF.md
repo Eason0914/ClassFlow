@@ -11,7 +11,7 @@
 
 ### 1. 打开应用（不需要装 Node）
 
-1. 拿到 `ClassFlow-1.0.0-win-x64.zip`，解压到一个固定位置，例如 `D:\Apps\ClassFlow`。不要在压缩包里直接运行。
+1. 从 GitHub 下载 `ClassFlow-1.0.0-win-x64.zip`：<https://github.com/Eason0914/ClassFlow/releases>。解压到一个固定位置，例如 `D:\Apps\ClassFlow`。不要在压缩包里直接运行。
    - 如果是从网上下载的 zip，解压前先右键 → 属性 → 勾选「解除锁定」。
 2. 双击 `ClassFlow.exe`。
 3. 第一次运行会出现「Windows 已保护你的电脑」，这是因为应用没有付费签名。点「更多信息」→「仍要运行」，之后就不会再问。
@@ -76,15 +76,15 @@
 
 **准备：**
 - 安装 [Node.js](https://nodejs.org) 24 LTS（最低 22.13，因为用到了内置的 `node:sqlite`）。
-- 拿到源码包 `ClassFlow-source.zip`。不要直接从 Mac 拷 `node_modules`：里面有 macOS 专用的二进制文件，在 Windows 上用不了。
+- 源码在 GitHub：`git clone https://github.com/Eason0914/ClassFlow.git`。不要直接从 Mac 拷 `node_modules`：里面有 macOS 专用的二进制文件，在 Windows 上用不了。
 
 在 PowerShell 里：
 
 ```powershell
-cd D:\Code\classflow
+cd D:\Code\ClassFlow
 npm install
 copy .env.example .env      # 可选：改端口、时区、Key
-npm test                    # 21 个测试应全部通过
+npm test                    # 28 个测试应全部通过
 npm start                   # 构建网页并启动服务器 → http://127.0.0.1:3460
 ```
 
@@ -142,19 +142,40 @@ tests/                    vitest（TZ 固定为 Asia/Shanghai）
 - **记考试（`add_exam` 意图）：** 「月考：物理周五 P5，数学周四」→ 记成考试 DDL（`source: 'manual'`，`ddlType: 'exam'`），并把课表里那节课标成「· 物理月考」。没给时间就用那天这门课的上课时间。节次时间存在 `settings.periods`（P1、P2…），会放进 AI 的上下文里；设置页里还没有编辑入口，目前要通过 `/api/op` 的 settings 操作写入。AI 判断做不了的消息会回 `{"type":"chat","reply":"…"}`，这句会显示在帮助列表前面。实现见 `artifact/src/engine.ts` 的 `addExam`，测试在 `tests/exam.test.ts`。
 - **Gemini 思考强度：** 设置 → AI 解析与额度 →「思考强度」（低 / 中 / 高 / 由模型决定，默认低）。对应 `server/ai.ts` 的 `geminiGenConfig`：作为 `thinkingLevel` 发给 Gemini，输出上限按强度给 2048 / 8192 / 16384 token。思考 token 也算在输出上限里，原来固定 900 时 `gemini-4-hydrogen` 会想到上限、返回空内容，对话框就一直「AI 暂不可用，已切到本地规则」。`gemini-4-hydrogen` 不支持 `minimal`。
 - **模型单价：** `server/store.ts`，是估算值，请对照实际账单改。
+- **配色和网点：** `artifact-riso/src/ink.tsx`（每种色块用哪种油墨、深浅 `TINT`）和 `artifact-riso/src/styles.css`。有考试的课用深海军蓝 `--navy`，并在标题前加「考」字；判断逻辑是 `schedule.tsx` 的 `hasExam`（这节课的时间里有一个 `ddlType: 'exam'` 的 DDL）。P3 和已完成的任务用 `.fill.ht` 网点：网点已经调小调淡（`opacity: .42`），文字加了纸色描边，否则黑字压在黑点上看不清。
+
+### 改完代码之后：安装到本机、发布到 GitHub
+
+```powershell
+npm test; npm run typecheck
+npm run desktop:win                     # 输出 release\win-unpacked 和 release\ClassFlow-1.0.0-win-x64.zip
+# 先关掉 ClassFlow，再用新文件夹替换安装目录（数据在 %APPDATA%，不受影响）
+Remove-Item -Recurse -Force E:\Apps\ClassFlow
+Copy-Item -Recurse release\win-unpacked E:\Apps\ClassFlow
+git add -A; git commit -m "..."; git push
+gh release upload v1.0.0 release\ClassFlow-1.0.0-win-x64.zip --clobber   # 替换下载包
+```
+
+改动大的时候，把 `package.json` 的 `version` 升一位，用 `gh release create v1.0.1 release\ClassFlow-1.0.1-win-x64.zip` 新建一个版本，同学那边才看得出有更新。
 
 ### 3. 验证状态
 
-**已验证（在 Mac 上）：**
-- 21 个单元测试和类型检查都通过。
+**已验证（在 Windows 11 上，2026-11-30）：**
+- 28 个单元测试和类型检查都通过。
+- 在 Windows 上打包、安装、运行 exe；任务栏和桌面快捷方式显示 ClassFlow 图标。
+- 真实 ManageBac 作业日历订阅（`.ics`）能同步，75 个事件。
+- 真实 Gemini（`gemini-4-hydrogen`，思考强度「低」）能解析对话，包括「记考试」。
+- 用 `.ics`（带 RRULE）导入一整学期的学校课表；SAT 课作为校外课录入。
+
+**之前在 Mac 上验证过：**
 - 排程不重叠；SAT 课前的隐式截止正确；长任务拆块；按历史耗时校准估时。
 - 同一份桌面程序（Electron 45，内置 Node 24.22）能启动，对话框可以正常排程，桌面模式下 webhook 确实返回 404。
 - 从 Mac 本地版导出备份、导入桌面版：13 个任务、25 条成绩、421 个日历事件都恢复了。
 
 **没有验证：**
-- **在真正的 Windows 上运行 exe 或源码。** 第一次运行请留意报错，开发者工具在「帮助」菜单里。
-- **真实的 Gemini 调用。** 没有 Key。`gemini-4-hydrogen` 是需求里指定的模型名，单价是估算值。
-- **真实的 ManageBac 订阅链接。** 只用标准 .ics 和自己导出的 .ics 测过。
+- **模型单价**是估算值，没对过账单。
+- **ManageBac 课表（Timetable）订阅：** 只测过作业 DDL 那条；ManageBac 的作业日历里没有课程名，科目靠标题关键词匹配。
+- **别人电脑上的首次安装**（同学下载 zip 之后）没有人实际走过一遍。
 - **代理：** 应用访问外网走 Node 的 fetch，不会自动用系统代理。从源码运行时，可以试试设 `NODE_USE_ENV_PROXY=1` 加 `HTTPS_PROXY=http://...`（Node 24 支持，但没测过）。
 
 ### 4. 已知问题和待办
@@ -167,6 +188,8 @@ tests/                    vitest（TZ 固定为 Asia/Shanghai）
 
 ### 5. 其他说明
 
-- 这个目录不是 git 仓库，到目前为止没有任何提交。接手后建议先 `git init`，然后提交一次。
-- `.env` 和 `data/` 不要提交，`.gitignore` 里已经写好了。API Key 只存在本机数据库里，不会返回给网页。
+- 代码在公开仓库 <https://github.com/Eason0914/ClassFlow>（分支 `main`），下载包在 Release `v1.0.0`。仓库是公开的，提交前确认没有带上个人数据。
+- `.env`、`data/`、`release/`、`desktop/app/` 不要提交，`.gitignore` 里已经写好了。API Key 只存在本机数据库里，不会返回给网页，也不在仓库里。
+- 设置里还没有编辑「节次时间」（`settings.periods`）的入口，目前只能通过 `/api/op` 写入。
+- 本机自己的数据状态（课表、订阅、备份在哪）记在 `data/MY-SETUP.md`，这个文件不进仓库。
 - 相关文档：`README.md`（总览）、`docs/WINDOWS.md`（桌面版安装）、`docs/WECHAT.md`（微信桥接）。
