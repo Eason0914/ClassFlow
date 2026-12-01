@@ -84,7 +84,7 @@ export interface Grade {
   scale: Scale;
   date: string;
   note: string;
-  source: 'demo' | 'chat' | 'manual';
+  source: 'demo' | 'chat' | 'manual' | 'import';
 }
 
 export interface Target {

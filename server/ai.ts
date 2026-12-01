@@ -459,19 +459,13 @@ export function visionModelFor(target: ResolvedAi): string {
 
 const DATA_URL_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
 
-export async function parseTimetableWithAi(
-  store: Store,
-  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string },
-): Promise<{ courses: ParsedTimetableItem[]; notes: string[]; model: string }> {
-  const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
-  const rawText = String(input.text ?? '').trim();
-  if (!images.length && !rawText) throw new Error('请上传课表截图/PDF 或粘贴课表文本');
-  if (images.length > 4) throw new Error('一次最多上传 4 张图片/页面');
+function validateMediaAndBudget(store: Store, images: string[], rawText: string, maxImages: number, emptyMsg: string) {
+  if (!images.length && !rawText) throw new Error(emptyMsg);
+  if (images.length > maxImages) throw new Error(`一次最多上传 ${maxImages} 张图片/页面`);
   for (const img of images) {
     if (!DATA_URL_RE.test(img)) throw new Error('图片格式不支持，请使用 PNG / JPG / WebP');
     if (img.length > 6_500_000) throw new Error('单张图片过大，请压缩后再试');
   }
-
   const cfg = store.config();
   if (cfg.provider === 'none') throw new Error('AI 解析已关闭，请先在「设置 → AI 解析与额度」开启');
   const target = resolveAiTarget(cfg);
@@ -480,76 +474,95 @@ export async function parseTimetableWithAi(
   if (spent >= target.effectiveBudgetUsd) {
     throw new Error(`本月 AI 预算 $${target.effectiveBudgetUsd.toFixed(2)} 已用完（已用 $${spent.toFixed(2)}）`);
   }
+  const model = images.length ? visionModelFor(target) : target.model;
+  return { cfg, target, model };
+}
+
+async function callMultimodalAi(
+  store: Store,
+  cfg: ServerConfig,
+  target: ResolvedAi,
+  model: string,
+  images: string[],
+  prompt: string,
+  jsonMode: boolean,
+): Promise<{ contentText: string; finishReason: string }> {
+  let contentText = '';
+  let finishReason = '';
+  let tokensIn = 0;
+  let tokensOut = 0;
+
+  if (target.provider === 'gemini') {
+    const client = new GoogleGenAI({ apiKey: target.key });
+    const parts: any[] = [{ text: prompt }];
+    for (const img of images) {
+      const m = DATA_URL_RE.exec(img)!;
+      parts.push({ inlineData: { mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(), data: m[2].replace(/\s+/g, '') } });
+    }
+    const res = await client.models.generateContent({
+      model,
+      contents: [{ role: 'user', parts }],
+      config: { ...(jsonMode ? { responseMimeType: 'application/json' } : {}), temperature: 0.05, maxOutputTokens: 8192 },
+    });
+    const u = res.usageMetadata ?? {};
+    contentText = res.text ?? '';
+    finishReason = String(res.candidates?.[0]?.finishReason ?? '');
+    tokensIn = u.promptTokenCount ?? 0;
+    tokensOut = (u.candidatesTokenCount ?? 0) + ((u as any).thoughtsTokenCount ?? 0);
+  } else {
+    const msgContent: any = images.length
+      ? [{ type: 'text', text: prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
+      : prompt;
+    const call = async (withJsonFormat: boolean) => {
+      const body: Record<string, unknown> = {
+        model,
+        temperature: 0.05,
+        max_tokens: 8192,
+        messages: [{ role: 'user', content: msgContent }],
+      };
+      if (withJsonFormat) body.response_format = { type: 'json_object' };
+      return fetch(`${target.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(75_000),
+      });
+    };
+    let res = await call(jsonMode);
+    if (jsonMode && res.status === 400) {
+      const errText = await res.text().catch(() => '');
+      if (/response_format|json_object/i.test(errText)) {
+        res = await call(false);
+      } else {
+        throw new Error(`视觉识别接口返回 HTTP 400：${errText.slice(0, 180) || '当前模型可能不支持图片输入'}`);
+      }
+    }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`视觉识别接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 140)}` : ''}`);
+    }
+    const j: any = await res.json();
+    contentText = String(j.choices?.[0]?.message?.content ?? '');
+    finishReason = String(j.choices?.[0]?.finish_reason ?? '');
+    tokensIn = j.usage?.prompt_tokens ?? 0;
+    tokensOut = j.usage?.completion_tokens ?? 0;
+  }
+
+  store.addUsage(target.provider, model, tokensIn, tokensOut, costOf(cfg, model, tokensIn, tokensOut));
+  return { contentText, finishReason };
+}
+
+export async function parseTimetableWithAi(
+  store: Store,
+  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string },
+): Promise<{ courses: ParsedTimetableItem[]; notes: string[]; model: string }> {
+  const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
+  const rawText = String(input.text ?? '').trim();
+  const { cfg, target, model } = validateMediaAndBudget(store, images, rawText, 4, '请上传课表截图/PDF 或粘贴课表文本');
 
   const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
   const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
-  const model = images.length ? visionModelFor(target) : target.model;
-
-  const invokeModel = async (prompt: string, jsonMode: boolean) => {
-    let contentText = '';
-    let finishReason = '';
-    let tokensIn = 0;
-    let tokensOut = 0;
-
-    if (target.provider === 'gemini') {
-      const client = new GoogleGenAI({ apiKey: target.key });
-      const parts: any[] = [{ text: prompt }];
-      for (const img of images) {
-        const m = DATA_URL_RE.exec(img)!;
-        parts.push({ inlineData: { mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(), data: m[2].replace(/\s+/g, '') } });
-      }
-      const res = await client.models.generateContent({
-        model,
-        contents: [{ role: 'user', parts }],
-        config: { ...(jsonMode ? { responseMimeType: 'application/json' } : {}), temperature: 0.05, maxOutputTokens: 8192 },
-      });
-      const u = res.usageMetadata ?? {};
-      contentText = res.text ?? '';
-      finishReason = String(res.candidates?.[0]?.finishReason ?? '');
-      tokensIn = u.promptTokenCount ?? 0;
-      tokensOut = (u.candidatesTokenCount ?? 0) + ((u as any).thoughtsTokenCount ?? 0);
-    } else {
-      const msgContent: any = images.length
-        ? [{ type: 'text', text: prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))]
-        : prompt;
-      const call = async (withJsonFormat: boolean) => {
-        const body: Record<string, unknown> = {
-          model,
-          temperature: 0.05,
-          max_tokens: 8192,
-          messages: [{ role: 'user', content: msgContent }],
-        };
-        if (withJsonFormat) body.response_format = { type: 'json_object' };
-        return fetch(`${target.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${target.key}` },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(75_000),
-        });
-      };
-      let res = await call(jsonMode);
-      if (jsonMode && res.status === 400) {
-        const errText = await res.text().catch(() => '');
-        if (/response_format|json_object/i.test(errText)) {
-          res = await call(false);
-        } else {
-          throw new Error(`视觉识别接口返回 HTTP 400：${errText.slice(0, 180) || '当前模型可能不支持图片输入'}`);
-        }
-      }
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`视觉识别接口返回 HTTP ${res.status}${errText ? `：${errText.slice(0, 140)}` : ''}`);
-      }
-      const j: any = await res.json();
-      contentText = String(j.choices?.[0]?.message?.content ?? '');
-      finishReason = String(j.choices?.[0]?.finish_reason ?? '');
-      tokensIn = j.usage?.prompt_tokens ?? 0;
-      tokensOut = j.usage?.completion_tokens ?? 0;
-    }
-
-    store.addUsage(target.provider, model, tokensIn, tokensOut, costOf(cfg, model, tokensIn, tokensOut));
-    return { contentText, finishReason };
-  };
+  const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, model, images, prompt, jsonMode);
 
   // Attempt 1: Compact 2D grid schema (periods + day columns) — 65% shorter output & far better row-column alignment on complex timetables
   const gridPrompt = [
@@ -613,4 +626,371 @@ export async function parseTimetableWithAi(
     throw new Error('没能从课表里读出带时间段的课程：如果图片较密/字很小，建议把课表拆成 2 张局部截图一起上传，或在下方文本框直接粘贴教务系统文字课表');
   }
   return { courses, notes, model };
+}
+
+// ---------------------------------------------------------------- ManageBac / Report Card Grade Import
+export interface ParsedGradeItem {
+  subject: string;
+  score: number;
+  max: number;
+  date: string; // YYYY-MM-DD
+  note: string;
+}
+
+const LETTER_GRADE_MAP: Record<string, number> = {
+  'A+': 98,
+  A: 95,
+  'A-': 91,
+  'B+': 88,
+  B: 85,
+  'B-': 81,
+  'C+': 78,
+  C: 75,
+  'C-': 71,
+  'D+': 68,
+  D: 65,
+  'D-': 61,
+  F: 50,
+};
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function fmtYMD(y: number, m: number, d: number): string | null {
+  if (y < 2015 || y > 2035 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export function normGradeDate(raw: unknown, defaultDate: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return defaultDate;
+  const fallbackYear = /^\d{4}/.test(defaultDate) ? Number(defaultDate.slice(0, 4)) : new Date().getFullYear();
+
+  const ymd = /(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/.exec(s);
+  if (ymd) return fmtYMD(+ymd[1], +ymd[2], +ymd[3]) ?? defaultDate;
+
+  const monFirst = /\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/.exec(s);
+  if (monFirst) {
+    const mon = MONTH_NAME_MAP[monFirst[1].toLowerCase()];
+    if (mon) return fmtYMD(monFirst[3] ? +monFirst[3] : fallbackYear, mon, +monFirst[2]) ?? defaultDate;
+  }
+
+  const dayFirst = /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?(?:,?\s+(\d{4}))?\b/.exec(s);
+  if (dayFirst) {
+    const mon = MONTH_NAME_MAP[dayFirst[2].toLowerCase()];
+    if (mon) return fmtYMD(dayFirst[3] ? +dayFirst[3] : fallbackYear, mon, +dayFirst[1]) ?? defaultDate;
+  }
+
+  const zhMd = /(\d{1,2})月(\d{1,2})[日号]?/.exec(s);
+  if (zhMd) return fmtYMD(fallbackYear, +zhMd[1], +zhMd[2]) ?? defaultDate;
+
+  const mdy = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(s);
+  if (mdy) {
+    const yr = mdy[3] ? (mdy[3].length === 2 ? 2000 + +mdy[3] : +mdy[3]) : fallbackYear;
+    return fmtYMD(yr, +mdy[1], +mdy[2]) ?? defaultDate;
+  }
+
+  return defaultDate;
+}
+
+function parseScorePair(rawScore: unknown, rawMax: unknown): { score: number; max: number; letterNote?: string } | null {
+  const toNum = (v: unknown): number | null => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string') {
+      const m = /^-?\d+(?:\.\d+)?$/.exec(v.trim());
+      if (m) return Number(m[0]);
+    }
+    return null;
+  };
+  let score = toNum(rawScore);
+  let max = toNum(rawMax);
+  let letterNote: string | undefined;
+
+  if (score == null && typeof rawScore === 'string') {
+    const t = rawScore.trim();
+    const frac = /(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/.exec(t);
+    if (frac) {
+      score = Number(frac[1]);
+      if (max == null) max = Number(frac[2]);
+    } else {
+      const pct = /(\d+(?:\.\d+)?)\s*%/.exec(t);
+      if (pct) {
+        score = Number(pct[1]);
+        if (max == null) max = 100;
+      } else {
+        const lg = /^([A-DF][+-]?)$/i.exec(t);
+        if (lg) {
+          const mapped = LETTER_GRADE_MAP[lg[1].toUpperCase()];
+          if (mapped != null) {
+            score = mapped;
+            max = 100;
+            letterNote = lg[1].toUpperCase();
+          }
+        }
+      }
+    }
+  }
+
+  if (score == null || !Number.isFinite(score) || score < 0) return null;
+  if (max == null || !Number.isFinite(max) || max <= 0) {
+    max = score > 100 && score <= 1600 ? 1600 : 100;
+  }
+  if (score > max * 1.25) return null;
+  return {
+    score: Math.round(score * 100) / 100,
+    max: Math.round(max * 100) / 100,
+    letterNote,
+  };
+}
+
+export function normalizeParsedGrades(
+  raw: unknown,
+  opts: { defaultDate: string; defaultSubject?: string },
+): ParsedGradeItem[] {
+  const arr: any[] = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as any)?.grades)
+      ? (raw as any).grades
+      : Array.isArray((raw as any)?.items)
+        ? (raw as any).items
+        : [];
+  const defSubj = opts.defaultSubject?.trim() || '';
+  const seen = new Set<string>();
+  const out: ParsedGradeItem[] = [];
+
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const rawSubj = String((item as any).subject ?? (item as any).subj ?? (item as any).course ?? '').trim();
+    const isGenericSubj = !rawSubj || /^(?:unknown|n\/a|none|course|class|subject|未指定|未知)$/i.test(rawSubj);
+    const subject = (isGenericSubj ? defSubj : rawSubj).slice(0, 80);
+    if (!subject) continue;
+
+    const pair = parseScorePair(
+      (item as any).score ?? (item as any).s ?? (item as any).grade ?? (item as any).mark,
+      (item as any).max ?? (item as any).m ?? (item as any).outOf ?? (item as any).total,
+    );
+    if (!pair) continue;
+
+    const date = normGradeDate((item as any).date ?? (item as any).d ?? (item as any).dueDate, opts.defaultDate);
+    let note = String((item as any).note ?? (item as any).n ?? (item as any).title ?? (item as any).task ?? (item as any).name ?? '').trim().slice(0, 80);
+    if (!note) note = pair.letterNote ? `等级 ${pair.letterNote}` : 'ManageBac 成绩';
+    else if (pair.letterNote && !note.toUpperCase().includes(pair.letterNote)) note = `${note} (${pair.letterNote})`.slice(0, 80);
+
+    const key = `${date}|${subject.toLowerCase()}|${pair.score}|${pair.max}|${note.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ subject, score: pair.score, max: pair.max, date, note });
+  }
+
+  out.sort((a, b) => a.date.localeCompare(b.date) || a.subject.localeCompare(b.subject));
+  return out;
+}
+
+/** Fallback parser for pipe lines: `2026-10-18 | AP Calculus BC | 46/50 | Unit 3 Test` */
+export function parsePipeGrades(
+  text: string,
+  opts: { defaultDate: string; defaultSubject?: string },
+): ParsedGradeItem[] {
+  const rows: any[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, '');
+    if (!line || !line.includes('|')) continue;
+    const parts = line.split('|').map((x) => x.trim());
+    if (parts.length < 3) continue;
+    // Detect whether col 0 is a date or a subject
+    const looksLikeDate = /\d{4}[-/.年]\d{1,2}|\d{1,2}月\d{1,2}|[A-Za-z]{3,9}\s+\d{1,2}|\d{1,2}\/\d{1,2}/.test(parts[0]);
+    if (looksLikeDate && parts.length >= 3) {
+      rows.push({
+        date: parts[0],
+        subject: parts[1],
+        score: parts[2],
+        note: parts.slice(3).join(' · ') || 'ManageBac 成绩',
+      });
+    } else {
+      rows.push({
+        date: opts.defaultDate,
+        subject: parts[0],
+        score: parts[1],
+        note: parts.slice(2).join(' · ') || 'ManageBac 成绩',
+      });
+    }
+  }
+  return normalizeParsedGrades(rows, opts);
+}
+
+function salvageGradeObjects(text: string): any[] {
+  const items: any[] = [];
+  let depth = 0;
+  let start = -1;
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) depth--;
+      if (depth === 0 && start >= 0) {
+        const slice = text.slice(start, i + 1);
+        start = -1;
+        if (/"grades"\s*:\s*\[/.test(slice)) continue;
+        try {
+          const obj = JSON.parse(repairJsonText(slice));
+          if (obj && typeof obj === 'object' && ('score' in obj || 's' in obj || 'grade' in obj)) items.push(obj);
+        } catch {
+          /* skip individual malformed object */
+        }
+      }
+    }
+  }
+  if (!items.length) {
+    const m = /"(?:grades|items)"\s*:\s*\[/.exec(text);
+    if (m) return salvageGradeObjects(text.slice(m.index + m[0].length));
+  }
+  return items;
+}
+
+export function parseGradeJson(text: string): { data: any; recovered: boolean } {
+  const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  const i = t.indexOf('{');
+  const j = t.lastIndexOf('}');
+  const a = t.indexOf('[');
+  const b = t.lastIndexOf(']');
+  const slice = i >= 0 && (a < 0 || i < a) && j > i ? t.slice(i, j + 1) : a >= 0 && b > a ? t.slice(a, b + 1) : t;
+
+  try {
+    return { data: JSON.parse(slice), recovered: false };
+  } catch {
+    /* repair */
+  }
+  const repaired = repairJsonText(slice);
+  try {
+    return { data: JSON.parse(repaired), recovered: true };
+  } catch {
+    /* salvage */
+  }
+  const salvaged = salvageGradeObjects(repaired);
+  if (salvaged.length) return { data: { grades: salvaged, notes: [] }, recovered: true };
+  throw new Error('模型返回的成绩 JSON 格式异常，请重试或换一种粘贴/上传方式');
+}
+
+export async function parseGradesWithAi(
+  store: Store,
+  input: { images?: string[]; text?: string; subjects?: string[]; curriculum?: string; defaultSubject?: string; today?: string },
+): Promise<{ grades: ParsedGradeItem[]; notes: string[]; model: string }> {
+  const images = (input.images ?? []).map((x) => String(x).trim()).filter(Boolean);
+  const cleanedText = String(input.text ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const { cfg, target, model } = validateMediaAndBudget(store, images, cleanedText, 6, '请粘贴 ManageBac 页面文字，或上传成绩单 PDF / 截图');
+
+  const today = input.today || new Date().toISOString().slice(0, 10);
+  const curriculumLabel = (input.curriculum || 'ap').toUpperCase();
+  const knownSubjects = (input.subjects ?? []).slice(0, 30).join(', ');
+  const defSubj = input.defaultSubject?.trim() || '';
+  const invokeModel = (prompt: string, jsonMode: boolean) => callMultimodalAi(store, cfg, target, model, images, prompt, jsonMode);
+
+  const jsonPrompt = [
+    `You extract a student's historical grades from ManageBac pages (Tasks & Units / Gradebook / Term Reports), Report Card PDFs, CSV tables, or screenshots (${curriculumLabel} curriculum).`,
+    `Today's date is ${today}.`,
+    `Return ONLY compact valid JSON (no markdown fences, no commentary):`,
+    `{"grades":[{"d":"2026-10-18","subj":"AP Calculus BC","s":46,"m":50,"n":"Unit 3 Test"}],"notes":[]}`,
+    `Rules:`,
+    `- Extract EVERY graded assignment, quiz, test, lab, essay, mock exam, or term grade.`,
+    `- SKIP ungraded / N/A / Not Submitted / Pending / Future items without an actual score, and ignore page navigation chrome, sidebar menus, or teacher comments.`,
+    `- Score formats: "46/50" -> s:46,m:50; "94%" -> s:94,m:100; "6/7" -> s:6,m:7; "5/5" -> s:5,m:5; SAT "1510" -> s:1510,m:1600; TOEFL "108/120" -> s:108,m:120.`,
+    `- If ONLY a letter grade exists (no numeric score/percentage), map A+->98, A->95, A-->91, B+->88, B->85, B-->81, C+->78, C->75, C-->71, D->65, F->50 with m:100 and include the letter in "n" (e.g. "Term 1 (A-)").`,
+    `- Keep historical date "d" in "YYYY-MM-DD" (if only month/day is shown, infer the most likely academic year relative to ${today}; if no date at all, use "${today}").`,
+    `- Keep "n" concise (task/exam title, max 40 chars). Never put unescaped quotes or newlines in JSON strings.`,
+    `- Map "subj" to one of [${knownSubjects || 'AP Calculus BC, AP Physics C, AP Chemistry, AP Biology, AP CSA, AP Microeconomics, AP Macroeconomics, AP Statistics, AP Psychology, AP US History, AP English Lang, SAT, TOEFL'}] when clearly matching; otherwise keep the distinct clean course name (e.g. "AP Art History").`,
+    ...(defSubj ? [`- Default subject when rows do not explicitly show a subject name: "${defSubj}".`] : []),
+    ...(cleanedText ? [`\nManageBac / Report text:\n${cleanedText.slice(0, 36000)}`] : []),
+  ].join('\n');
+
+  const attempt1 = await invokeModel(jsonPrompt, true);
+  let grades: ParsedGradeItem[] = [];
+  let notes: string[] = [];
+  let recovered = false;
+
+  try {
+    const parsed1 = parseGradeJson(attempt1.contentText);
+    recovered = parsed1.recovered;
+    grades = normalizeParsedGrades(parsed1.data, { defaultDate: today, defaultSubject: defSubj });
+    if (Array.isArray(parsed1.data?.notes)) {
+      notes = parsed1.data.notes.map((x: unknown) => String(x)).filter(Boolean).slice(0, 5);
+    }
+  } catch {
+    grades = parsePipeGrades(attempt1.contentText, { defaultDate: today, defaultSubject: defSubj });
+  }
+
+  // Attempt 2: Plain pipe-separated lines fallback (immune to JSON syntax errors on huge pastes)
+  if (!grades.length) {
+    const fallbackPrompt = [
+      `Extract EVERY graded item from this ManageBac / grade report as plain lines, ONE grade per line, EXACT format:`,
+      `2026-10-18 | Subject Name | 46/50 | Task Title`,
+      `Rules:`,
+      `- Column 1: date YYYY-MM-DD (use ${today} if unknown).`,
+      `- Column 2: subject name${defSubj ? ` (use "${defSubj}" if not shown)` : ''}.`,
+      `- Column 3: score/max (e.g. 46/50, 94/100, 6/7, 5/5, 1510/1600).`,
+      `- Column 4: concise assignment/exam title.`,
+      `- Skip ungraded / N/A / pending tasks. Output ONLY the lines, no markdown header or commentary.`,
+      ...(cleanedText ? [`\nText:\n${cleanedText.slice(0, 30000)}`] : []),
+    ].join('\n');
+    const attempt2 = await invokeModel(fallbackPrompt, false);
+    grades = parsePipeGrades(attempt2.contentText, { defaultDate: today, defaultSubject: defSubj });
+    if (!grades.length) {
+      try {
+        grades = normalizeParsedGrades(parseGradeJson(attempt2.contentText).data, { defaultDate: today, defaultSubject: defSubj });
+      } catch {
+        /* still empty */
+      }
+    }
+    if (grades.length) notes.push('成绩列表较长，已自动切换逐行文本模式提取完成，请在预览表核对');
+  } else if (recovered || attempt1.finishReason === 'length' || attempt1.finishReason === 'MAX_TOKENS') {
+    notes.push('内容较长，已自动修复并提取出以上成绩，请核对是否有漏项');
+  }
+
+  if (!grades.length) {
+    throw new Error('没能从中识别出带分数的成绩：请确认粘贴的 ManageBac 页面里包含已出分的分数（如 92%、18/20、A-），或在单科页选一下「默认科目」再试');
+  }
+  return { grades, notes, model };
 }

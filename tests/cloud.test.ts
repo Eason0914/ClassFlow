@@ -5,7 +5,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createCloudApp } from '../server/app.ts';
 import { AuthStore, backupCloudData, RateLimiter, UserWorkspacePool } from '../server/auth.ts';
-import { normalizeParsedTimetable, parsePipeTimetable, parseTimetableJson, resolveAiTarget, visionModelFor } from '../server/ai.ts';
+import {
+  normalizeParsedGrades,
+  normalizeParsedTimetable,
+  parseGradeJson,
+  parsePipeGrades,
+  parsePipeTimetable,
+  parseTimetableJson,
+  resolveAiTarget,
+  visionModelFor,
+} from '../server/ai.ts';
 import { layoutOverlaps } from '../artifact-riso/src/schedule.tsx';
 import { cloudDefaultConfig, Store } from '../server/store.ts';
 import { isValidSubscriptionUrl } from '../server/ics.ts';
@@ -505,5 +514,101 @@ describe('cloud multi-user auth, isolation & security', () => {
     expect(piped).toHaveLength(3);
     expect(piped[0]).toMatchObject({ weekday: 1, start: '08:00', end: '09:15', title: 'AP Chemistry', location: 'Lab 1', kind: 'school' });
     expect(piped[2]).toMatchObject({ weekday: 6, start: '14:00', end: '17:00', title: 'SAT 模考课', kind: 'external' });
+  });
+
+  it('normalizes ManageBac grades, imports with dedupe + weak-subject boosts, supports deleteGrade and undo', async () => {
+    // 1. Parser normalization across %, fractions, letter grades, SAT, dates, extra-credit, and N/A skipping
+    const norm = normalizeParsedGrades(
+      {
+        grades: [
+          { d: 'Oct 18, 2026', subj: 'AP Calculus BC', s: '46/50', n: 'Unit 3 Test' },
+          { d: '2026-10-25', subj: 'AP Calculus BC', s: '94%', n: 'Quiz 4' },
+          { d: '10月30日', subj: '', s: 'A-', n: 'Term 1 Essay' },
+          { d: '2026-11-02', subj: 'SAT', s: 1510, m: 1600, n: 'Practice 4' },
+          { d: '2026-11-05', subj: 'AP Physics C', s: 102, m: 100, n: 'Extra Credit Lab' },
+          { d: '2026-11-06', subj: 'AP Physics C', s: 'N/A', n: 'Not Submitted' },
+        ],
+      },
+      { defaultDate: '2026-12-01', defaultSubject: 'AP English Lang' },
+    );
+    expect(norm).toEqual([
+      { date: '2026-10-18', subject: 'AP Calculus BC', score: 46, max: 50, note: 'Unit 3 Test' },
+      { date: '2026-10-25', subject: 'AP Calculus BC', score: 94, max: 100, note: 'Quiz 4' },
+      { date: '2026-10-30', subject: 'AP English Lang', score: 91, max: 100, note: 'Term 1 Essay (A-)' },
+      { date: '2026-11-02', subject: 'SAT', score: 1510, max: 1600, note: 'Practice 4' },
+      { date: '2026-11-05', subject: 'AP Physics C', score: 102, max: 100, note: 'Extra Credit Lab' },
+    ]);
+
+    // 2. Fallback pipe parser + malformed JSON salvage
+    const piped = parsePipeGrades(
+      `
+      2026-09-20 | AP Chemistry | 18/20 | Stoichiometry Quiz
+      2026-10-12 | AP Art History | B+ | Renaissance Essay
+    `,
+      { defaultDate: '2026-12-01' },
+    );
+    expect(piped).toEqual([
+      { date: '2026-09-20', subject: 'AP Chemistry', score: 18, max: 20, note: 'Stoichiometry Quiz' },
+      { date: '2026-10-12', subject: 'AP Art History', score: 88, max: 100, note: 'Renaissance Essay (B+)' },
+    ]);
+
+    const salvaged = parseGradeJson('{"grades":[{"d":"2026-10-01","subj":"AP Physics C","s":82,"m":100,"n":"Unit 1"} {"d":"2026-10-15","subj":"AP Physics C","s":86,"m":100,"n":"Unit 2"');
+    expect(salvaged.recovered).toBe(true);
+    expect(normalizeParsedGrades(salvaged.data, { defaultDate: '2026-12-01' })).toHaveLength(1);
+
+    // 3. Authenticated API guard + importGrades op with dedupe, custom AP subject, deleteGrade & undo
+    const { app } = setupCloud();
+    await request(app).post('/api/grades/parse').send({ text: 'AP Calc 95%' }).expect(401);
+
+    const agent = request.agent(app);
+    await agent.post('/api/auth/register').send({ inviteCode: 'INVITE-2026', username: 'MBStudent', password: 'password123' }).expect(201);
+    await agent.post('/api/grades/parse').send({ text: '' }).expect(422);
+
+    const imp1 = await agent
+      .post('/api/op')
+      .send({
+        t: 'importGrades',
+        replace: false,
+        dedupe: true,
+        grades: [
+          { date: '2026-10-10', subject: 'AP Physics C', score: 38, max: 50, note: 'Unit 2 Test' },
+          { date: '2026-10-20', subject: 'AP Art History', score: 93, max: 100, note: 'Midterm' },
+        ],
+      })
+      .expect(200);
+    expect(imp1.body.data.grades).toHaveLength(2);
+    expect(imp1.body.data.grades[0].date).toBe('2026-10-10T12:00:00.000Z');
+    expect(imp1.body.data.grades[0].source).toBe('import');
+    expect(imp1.body.data.settings.subjects.some((s: any) => s.name === 'AP Art History')).toBe(true);
+    expect(imp1.body.data.targets.find((t: any) => t.subject === 'AP Physics C')?.scale).toBe('percent');
+    expect(imp1.body.server.history[0].label).toBe('导入成绩（2 条）');
+
+    // Re-importing same rows skips duplicates automatically and only adds the new grade
+    const imp2 = await agent
+      .post('/api/op')
+      .send({
+        t: 'importGrades',
+        replace: false,
+        dedupe: true,
+        grades: [
+          { date: '2026-10-10', subject: 'AP Physics C', score: 38, max: 50, note: 'Unit 2 Test' },
+          { date: '2026-11-01', subject: 'AP Physics C', score: 45, max: 50, note: 'Unit 3 Test' },
+        ],
+      })
+      .expect(200);
+    expect(imp2.body.data.grades).toHaveLength(3);
+    expect(imp2.body.message).toContain('跳过 1 条重复');
+
+    // Delete single grade and undo it
+    const toDeleteId = imp2.body.data.grades[0].id;
+    const del = await agent.post('/api/op').send({ t: 'deleteGrade', gradeId: toDeleteId }).expect(200);
+    expect(del.body.data.grades).toHaveLength(2);
+
+    const undoneDel = await agent.post('/api/undo').send({}).expect(200);
+    expect(undoneDel.body.data.grades).toHaveLength(3);
+
+    // Undo imp2 -> back to 2 grades
+    const undoneImp2 = await agent.post('/api/undo').send({}).expect(200);
+    expect(undoneImp2.body.data.grades).toHaveLength(2);
   });
 });

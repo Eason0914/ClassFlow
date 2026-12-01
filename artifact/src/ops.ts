@@ -2,11 +2,11 @@
 // the local server applies the very same functions behind POST /api/op, so both builds behave identically.
 import type { AppData, CalEvent, ExternalCourse, Mood, Subscription, Target } from './model.ts';
 import { emptyData } from './model.ts';
-import { clone, completeTask, logPartial, replan } from './engine.ts';
-import { defaultTarget, ensureSubjectsForNames, subjectsForCurriculum } from '../../server/subjects.ts';
-import { addDays, startOfDay, uid } from '../../server/time.ts';
+import { clone, completeTask, logPartial, replan, resolveCourseSubject } from './engine.ts';
+import { defaultTarget, ensureSubjectsForNames, inferScale, subjectDef, subjectsForCurriculum } from '../../server/subjects.ts';
+import { addDays, fmtDate, startOfDay, uid } from '../../server/time.ts';
 import type { AppSettings } from './model.ts';
-import type { Curriculum, SubjectDef } from '../../shared/types.ts';
+import type { Curriculum, Scale, SubjectDef } from '../../shared/types.ts';
 
 export interface ImportedCourseItem {
   title: string;
@@ -16,6 +16,14 @@ export interface ImportedCourseItem {
   end: string;
   location: string;
   kind: 'school' | 'external';
+}
+
+export interface ImportedGradeItem {
+  subject: string;
+  score: number;
+  max: number;
+  date: string; // YYYY-MM-DD
+  note: string;
 }
 
 export type Op =
@@ -28,6 +36,8 @@ export type Op =
   | { t: 'addCourse'; course: ExternalCourse }
   | { t: 'removeCourse'; id: string }
   | { t: 'importTimetable'; replaceSchool: boolean; courses: ImportedCourseItem[] }
+  | { t: 'importGrades'; replace?: boolean; dedupe?: boolean; grades: ImportedGradeItem[] }
+  | { t: 'deleteGrade'; gradeId: string }
   | { t: 'wipeSchoolClasses' }
   | { t: 'wipeTasks' }
   | { t: 'setCurriculum'; curriculum: Curriculum }
@@ -191,10 +201,109 @@ export function applyOp(cur: AppData, op: Op, env: OpEnv): OpResult {
       d.targets = d.targets.filter((x) => x.subject !== op.target.subject).concat(op.target);
       return { data: re(d), message: `${op.target.subject} 目标分改为 ${op.target.target}` };
     case 'addGrade': {
-      const scale = op.max === 5 ? 'ap' : op.max === 7 ? 'ib' : op.max === 1600 ? 'sat' : 'percent';
+      const subj = subjectDef(op.subject, d.settings.subjects);
+      const scale = inferScale(op.score, op.max, subj);
       d.grades.push({ id: uid('g_'), subject: op.subject, score: op.score, max: op.max, scale, date: now.toISOString(), note: op.note, source: 'manual' });
-      if (!d.targets.some((t) => t.subject === op.subject)) d.targets.push({ subject: op.subject, target: defaultTarget(scale), scale });
+      if (!d.targets.some((t) => t.subject === op.subject)) {
+        const targetScale: Scale = subj?.scale ?? scale;
+        d.targets.push({ subject: op.subject, target: defaultTarget(targetScale), scale: targetScale });
+      }
       return { data: re(d) };
+    }
+    case 'importGrades': {
+      const valid = (op.grades ?? []).filter(
+        (g) =>
+          g &&
+          typeof g.subject === 'string' &&
+          g.subject.trim() &&
+          typeof g.score === 'number' &&
+          isFinite(g.score) &&
+          g.score >= 0 &&
+          typeof g.max === 'number' &&
+          isFinite(g.max) &&
+          g.max > 0 &&
+          g.score <= g.max * 1.25,
+      );
+      if (!valid.length) return { data: cur, error: '没有可导入的有效成绩' };
+      if (op.replace) d.grades = [];
+
+      const curriculum = d.settings.curriculum ?? 'ap';
+      const todayKey = fmtDate(now);
+      const normalized = valid.map((g) => {
+        const resolvedSubj = resolveCourseSubject(g.subject, g.note || g.subject, d.settings.subjects) || g.subject.trim();
+        const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(String(g.date ?? '').trim()) ? String(g.date).trim() : todayKey;
+        return {
+          subject: resolvedSubj,
+          score: Math.round(g.score * 100) / 100,
+          max: Math.round(g.max * 100) / 100,
+          dateKey,
+          note: String(g.note ?? '').trim() || 'ManageBac 成绩',
+        };
+      });
+
+      d.settings.subjects = ensureSubjectsForNames(
+        d.settings.subjects,
+        normalized.map((g) => g.subject),
+        curriculum,
+      );
+
+      const dedupeOn = op.dedupe !== false;
+      const existingKeys = new Set(
+        d.grades.map((g) => `${g.date.slice(0, 10)}|${g.subject.toLowerCase()}|${g.score}|${g.max}|${g.note.trim().toLowerCase()}`),
+      );
+
+      let added = 0;
+      let skipped = 0;
+      const touchedSubjects = new Map<string, { all5: boolean; all7: boolean; allSat: boolean }>();
+
+      for (const item of normalized) {
+        const key = `${item.dateKey}|${item.subject.toLowerCase()}|${item.score}|${item.max}|${item.note.toLowerCase()}`;
+        if (dedupeOn && existingKeys.has(key)) {
+          skipped++;
+          continue;
+        }
+        existingKeys.add(key);
+        const subj = subjectDef(item.subject, d.settings.subjects);
+        const scale = inferScale(item.score, item.max, subj);
+        d.grades.push({
+          id: uid('g_'),
+          subject: item.subject,
+          score: item.score,
+          max: item.max,
+          scale,
+          date: `${item.dateKey}T12:00:00.000Z`,
+          note: item.note,
+          source: 'import',
+        });
+        added++;
+        const st = touchedSubjects.get(item.subject) ?? { all5: true, all7: true, allSat: true };
+        if (item.max !== 5) st.all5 = false;
+        if (item.max !== 7) st.all7 = false;
+        if (item.max !== 1600) st.allSat = false;
+        touchedSubjects.set(item.subject, st);
+      }
+
+      if (!added) {
+        return { data: cur, message: `这 ${skipped} 条成绩已经在学情版里了，无需重复导入` };
+      }
+
+      for (const [subjName, st] of touchedSubjects) {
+        if (d.targets.some((t) => t.subject === subjName)) continue;
+        const subj = subjectDef(subjName, d.settings.subjects);
+        const targetScale: Scale = st.allSat ? 'sat' : st.all7 ? 'ib' : st.all5 && curriculum === 'ap' ? 'ap' : subj?.scale ?? 'percent';
+        d.targets.push({ subject: subjName, target: defaultTarget(targetScale), scale: targetScale });
+      }
+
+      d.grades.sort((a, b) => a.date.localeCompare(b.date));
+      d.demo = false;
+      return {
+        data: re(d),
+        message: `已导入 ${added} 条成绩（${touchedSubjects.size} 门科目）${skipped ? `，自动跳过 ${skipped} 条重复` : ''}，薄弱科目排程提权已更新`,
+      };
+    }
+    case 'deleteGrade': {
+      d.grades = d.grades.filter((g) => g.id !== op.gradeId);
+      return { data: re(d), message: '已删除这条成绩记录' };
     }
     case 'removeSub':
       d.subscriptions = d.subscriptions.filter((s) => s.id !== op.id);

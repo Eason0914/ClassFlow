@@ -53,7 +53,23 @@ function groupBy(grades: Grade[]) {
   return m;
 }
 
-export function GradeTiles({ data, selected, onSelect, onTarget, onAddGrade }: { data: AppData; selected: string | null; onSelect: (s: string) => void; onTarget: (t: Target) => void; onAddGrade: (g: { subject: string; score: number; max: number; note: string }) => void }) {
+export function GradeTiles({
+  data,
+  selected,
+  onSelect,
+  onTarget,
+  onAddGrade,
+  onDeleteGrade,
+  onOpenImport,
+}: {
+  data: AppData;
+  selected: string | null;
+  onSelect: (s: string) => void;
+  onTarget: (t: Target) => void;
+  onAddGrade: (g: { subject: string; score: number; max: number; note: string }) => void;
+  onDeleteGrade?: (gradeId: string) => void;
+  onOpenImport?: () => void;
+}) {
   const groups = useMemo(() => groupBy(data.grades), [data.grades]);
   const weak = useMemo(() => new Map(weakOf(data).map((w) => [w.subject, w])), [data]);
   const subjects = [...groups.keys()].sort((a, b) => (a === 'SAT' ? -1 : b === 'SAT' ? 1 : a.localeCompare(b)));
@@ -65,61 +81,89 @@ export function GradeTiles({ data, selected, onSelect, onTarget, onAddGrade }: {
   return (
     <div className="col-stack print">
       <section>
-        <div className="panel-h">
-          <h3>成绩单</h3>
-          <small>近 6 周 · 低于目标的科目，排程自动小幅提权</small>
+        <div className="panel-h" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <h3>成绩单</h3>
+            <small>低于目标的科目，排程自动小幅提权</small>
+          </div>
+          {onOpenImport && (
+            <button className="btn-ink solid" type="button" onClick={onOpenImport} style={{ padding: '4px 10px', fontSize: 12 }}>
+              一键导入 ManageBac 成绩
+            </button>
+          )}
         </div>
-        <div className="tiles">
-          {subjects.map((s, i) => {
-            const list = groups.get(s)!;
-            const last = list[list.length - 1];
-            const prev = list[list.length - 2];
-            const dRaw = prev ? last.score - prev.score : 0;
-            const t = data.targets.find((x) => x.subject === s);
-            const w = weak.get(s);
-            const isSat = last.max === 1600;
-            return (
-              <button key={s} className={`tile${s === sel ? ' sel' : ''}`} onClick={() => onSelect(s)} aria-pressed={s === sel}>
-                <Ink ink={TILE_INK[i % TILE_INK.length]} ht={s === sel ? undefined : 2} />
-                <span className="key" />
-                <div className="nm">{shortName(s)}</div>
-                <div className="sc">
-                  {last.score}
-                  {!isSat && <small>/{last.max}</small>}
-                </div>
-                <div className="dl">{prev ? (dRaw > 0 ? `▲ +${+dRaw.toFixed(1)}` : dRaw < 0 ? `▼ ${+dRaw.toFixed(1)}` : '— 持平') : '首次记录'}</div>
-                <div className="tg" onClick={(e) => e.stopPropagation()}>
-                  目标{' '}
-                  {editing === s ? (
-                    <input
-                      autoFocus
-                      type="number"
-                      defaultValue={t?.target}
-                      aria-label={`${s} 目标分`}
-                      onBlur={(e) => {
-                        const v = parseFloat(e.target.value);
-                        if (isFinite(v) && t) onTarget({ ...t, target: v });
-                        setEditing(null);
-                      }}
-                      onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-                    />
-                  ) : (
-                    <button onClick={() => setEditing(s)} title="改目标分">
-                      {t ? fmtScore(t.target, scaleMax(t.scale)) : '未设'}
-                    </button>
-                  )}{' '}
-                  · {list.length} 次
-                </div>
-                {w && (
-                  <span className="sticker">
-                    排程已提权
-                    <small>+{w.boost}</small>
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        {subjects.length === 0 ? (
+          <div style={{ border: '1.6px dashed var(--k)', padding: '14px 16px', background: 'rgba(255,252,244,.65)', fontSize: 12.5, lineHeight: 1.65 }}>
+            还没有成绩记录。{onOpenImport ? '点右上角「一键导入 ManageBac 成绩」，可直接复制粘贴 MB 成绩页、上传 Report Card PDF 或截图批量导入；也可以在下方手动记一笔。' : '可以在下方手动记一笔，或在对话框里直接报分。'}
+          </div>
+        ) : (
+          <div className="tiles">
+            {subjects.map((s, i) => {
+              const list = groups.get(s)!;
+              const last = list[list.length - 1];
+              const prev = list[list.length - 2];
+              const sameDenom = !!prev && prev.max === last.max;
+              const dRaw = prev ? last.score - prev.score : 0;
+              const dPct = prev && prev.max > 0 && last.max > 0 ? (last.score / last.max - prev.score / prev.max) * 100 : 0;
+              const deltaLabel = !prev
+                ? '首次记录'
+                : sameDenom
+                  ? dRaw > 0
+                    ? `▲ +${+dRaw.toFixed(1)}`
+                    : dRaw < 0
+                      ? `▼ ${+dRaw.toFixed(1)}`
+                      : '— 持平'
+                  : dPct > 0.05
+                    ? `▲ +${+dPct.toFixed(1)}%`
+                    : dPct < -0.05
+                      ? `▼ ${+dPct.toFixed(1)}%`
+                      : '— 持平';
+              const t = data.targets.find((x) => x.subject === s);
+              const w = weak.get(s);
+              const isSat = last.max === 1600;
+              return (
+                <button key={s} className={`tile${s === sel ? ' sel' : ''}`} onClick={() => onSelect(s)} aria-pressed={s === sel}>
+                  <Ink ink={TILE_INK[i % TILE_INK.length]} ht={s === sel ? undefined : 2} />
+                  <span className="key" />
+                  <div className="nm">{shortName(s)}</div>
+                  <div className="sc">
+                    {last.score}
+                    {!isSat && <small>/{last.max}</small>}
+                  </div>
+                  <div className="dl">{deltaLabel}</div>
+                  <div className="tg" onClick={(e) => e.stopPropagation()}>
+                    目标{' '}
+                    {editing === s ? (
+                      <input
+                        autoFocus
+                        type="number"
+                        defaultValue={t?.target}
+                        aria-label={`${s} 目标分`}
+                        onBlur={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (isFinite(v) && t) onTarget({ ...t, target: v });
+                          setEditing(null);
+                        }}
+                        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+                      />
+                    ) : (
+                      <button onClick={() => setEditing(s)} title="改目标分">
+                        {t ? fmtScore(t.target, scaleMax(t.scale)) : '未设'}
+                      </button>
+                    )}{' '}
+                    · {list.length} 次
+                  </div>
+                  {w && (
+                    <span className="sticker">
+                      排程已提权
+                      <small>+{w.boost}</small>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <form
           className="addgrade"
           onSubmit={(e) => {
@@ -148,44 +192,81 @@ export function GradeTiles({ data, selected, onSelect, onTarget, onAddGrade }: {
           </button>
         </form>
       </section>
-      {sel && <Trend grades={groups.get(sel) ?? []} target={data.targets.find((t) => t.subject === sel)} subject={sel} />}
+      {sel && <Trend grades={groups.get(sel) ?? []} target={data.targets.find((t) => t.subject === sel)} subject={sel} onDeleteGrade={onDeleteGrade} />}
     </div>
   );
 }
 
-function Trend({ grades, target, subject }: { grades: Grade[]; target?: Target; subject: string }) {
+function Trend({ grades, target, subject, onDeleteGrade }: { grades: Grade[]; target?: Target; subject: string; onDeleteGrade?: (gradeId: string) => void }) {
   const W = 560;
   const H = 260;
   const L = 56;
   const R = 22;
   const T = 26;
   const B = 30;
-  const isSat = grades[0]?.max === 1600 || target?.scale === 'sat';
-  const vals = grades.map((g) => (isSat ? g.score : (g.score / g.max) * (target ? scaleMax(target.scale) : g.max)));
-  const tv = target?.target;
+  const isSat = target?.scale === 'sat' || (grades.length > 0 && grades.every((g) => g.max === 1600));
+  const isToefl = !isSat && subject === 'TOEFL' && grades.length > 0 && grades.every((g) => g.max === 120);
+  const isAp5 = !isSat && !isToefl && (target?.scale === 'ap' || (!target && grades.length > 0 && grades.every((g) => g.max === 5)));
+  const isIb7 = !isSat && !isToefl && !isAp5 && (target?.scale === 'ib' || (!target && grades.length > 0 && grades.every((g) => g.max === 7)));
+  const isPercent = !isSat && !isToefl && !isAp5 && !isIb7;
+
+  const vals = grades.map((g) => {
+    if (isSat || isToefl) return g.score;
+    const base = isAp5 ? 5 : isIb7 ? 7 : 100;
+    return g.max > 0 ? (g.score / g.max) * base : g.score;
+  });
+  const tv =
+    target == null
+      ? undefined
+      : isToefl && target.scale === 'percent' && target.target <= 100
+        ? Math.round((target.target / 100) * 120)
+        : target.target;
+
   let lo = Math.min(...vals, tv ?? Infinity);
   let hi = Math.max(...vals, tv ?? -Infinity);
+  let step = 1;
+
   if (isSat) {
-    lo = Math.floor((lo - 40) / 50) * 50;
-    hi = Math.min(1600, Math.ceil((hi + 30) / 50) * 50);
-  } else {
+    lo = Math.max(400, Math.floor((lo - 40) / 50) * 50);
+    hi = Math.min(1600, Math.max(Math.ceil((hi + 30) / 50) * 50, lo + 100));
+    step = hi - lo > 400 ? 100 : 50;
+  } else if (isToefl) {
+    lo = Math.max(0, Math.floor((lo - 8) / 10) * 10);
+    hi = Math.min(120, Math.max(Math.ceil((hi + 5) / 10) * 10, lo + 20));
+    step = hi - lo > 60 ? 20 : 10;
+  } else if (isAp5) {
+    lo = Math.max(0, Math.floor(lo) - 1);
+    hi = Math.max(Math.min(5, Math.ceil(hi) + 0.5), lo + 2);
+    step = 1;
+  } else if (isIb7) {
     lo = Math.max(0, Math.floor(lo) - 1);
     hi = Math.max(Math.min(7, Math.ceil(hi) + 0.5), lo + 2);
+    step = 1;
+  } else {
+    const cap = Math.max(100, Math.ceil(hi / 5) * 5);
+    lo = Math.max(0, Math.floor((lo - 6) / 5) * 5);
+    hi = Math.min(cap, Math.max(Math.ceil((hi + 4) / 5) * 5, lo + 10));
+    if (hi - lo < 10) lo = Math.max(0, hi - 10);
+    step = hi - lo <= 20 ? 5 : hi - lo <= 60 ? 10 : 20;
   }
+
   const x = (i: number) => L + (grades.length <= 1 ? (W - L - R) / 2 : (i / (grades.length - 1)) * (W - L - R));
-  const y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const step = isSat ? 50 : 1;
+  const y = (v: number) => T + (1 - (v - lo) / Math.max(1e-6, hi - lo)) * (H - T - B);
   const ticks: number[] = [];
   for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) ticks.push(+v.toFixed(2));
   const pts = vals.map((v, i) => [x(i), y(v)] as const);
   const line = pts.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`).join(' ');
-  const area = `${line} L${pts[pts.length - 1][0]} ${H - B} L${pts[0][0]} ${H - B} Z`;
-  const fmt = (v: number) => (isSat ? String(Math.round(v)) : String(+v.toFixed(1)));
+  const area = pts.length ? `${line} L${pts[pts.length - 1][0]} ${H - B} L${pts[0][0]} ${H - B} Z` : '';
+  const fmt = (v: number) => (isSat || isToefl ? String(Math.round(v)) : isPercent ? `${+v.toFixed(1)}%` : String(+v.toFixed(1)));
+  const fmtTick = (v: number) => (isSat || isToefl || isPercent ? String(Math.round(v)) : String(+v.toFixed(1)));
+  const labelStride = pts.length > 8 ? Math.ceil(pts.length / 7) : 1;
+  const showLabel = (i: number) => i === 0 || i === pts.length - 1 || (i % labelStride === 0 && pts.length - 1 - i >= Math.ceil(labelStride / 2));
+
   return (
     <section className="chart">
       <div className="panel-h">
         <h3>{shortName(subject)} · 走势</h3>
-        <small>点上面的成绩卡切换科目</small>
+        <small>{isPercent ? '不同满分已自动折算为百分制走势 · 点卡片切科目' : '点上面的成绩卡切换科目'}</small>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${subject} 成绩走势`}>
         <defs>
@@ -197,38 +278,78 @@ function Trend({ grades, target, subject }: { grades: Grade[]; target?: Target; 
           <g key={t}>
             <line x1={L - 6} x2={W - R + 8} y1={y(t)} y2={y(t)} stroke="#1d1a19" strokeOpacity=".18" />
             <text x={L - 12} y={y(t) + 5} textAnchor="end" fontSize="15" fontFamily="var(--f-display)" fill="#1d1a19">
-              {fmt(t)}
+              {fmtTick(t)}
             </text>
           </g>
         ))}
-        <path d={area} fill="url(#rz-dots)" style={{ mixBlendMode: 'multiply' }} opacity=".75" />
+        {area && <path d={area} fill="url(#rz-dots)" style={{ mixBlendMode: 'multiply' }} opacity=".75" />}
         {tv != null && (
           <g>
             <line x1={L - 6} x2={W - R + 8} y1={y(tv)} y2={y(tv)} stroke="#ff48b0" strokeWidth="3" strokeDasharray="9 6" style={{ mixBlendMode: 'multiply' }} />
-            <rect x={L - 2} y={y(tv) - 22} width={86} height={17} fill="#ff48b0" style={{ mixBlendMode: 'multiply' }} />
+            <rect x={L - 2} y={y(tv) - 22} width={96} height={17} fill="#ff48b0" style={{ mixBlendMode: 'multiply' }} />
             <text x={L + 4} y={y(tv) - 9} fontSize="11" fontFamily="var(--f-mono)" fontWeight="700" fill="#1d1a19">
               目标 {fmt(tv)}
             </text>
           </g>
         )}
-        <path d={line} fill="none" stroke="#1d1a19" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
-        <path d={line} fill="none" stroke="#3255a4" strokeWidth="3" strokeLinejoin="round" transform="translate(2 -1.5)" style={{ mixBlendMode: 'multiply' }} />
+        {line && <path d={line} fill="none" stroke="#1d1a19" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />}
+        {line && <path d={line} fill="none" stroke="#3255a4" strokeWidth="3" strokeLinejoin="round" transform="translate(2 -1.5)" style={{ mixBlendMode: 'multiply' }} />}
         {pts.map(([px, py], i) => {
           const last = i === pts.length - 1;
-          const nearT = tv != null && Math.abs(py - y(tv)) < 20 && px < L + 100;
+          const nearT = tv != null && Math.abs(py - y(tv)) < 20 && px < L + 110;
+          const dt = new Date(grades[i].date);
+          const md = `${dt.getMonth() + 1}/${dt.getDate()}`;
+          const visible = showLabel(i);
           return (
-            <g key={i}>
-              <circle cx={px} cy={py} r={last ? 8 : 5} fill={last ? '#ff48b0' : '#f3efe4'} stroke="#1d1a19" strokeWidth="2" style={last ? { mixBlendMode: 'multiply' } : undefined} />
-              <text x={last ? px - 12 : i === 0 ? px + 8 : px} y={nearT ? py + 24 : py - 13} textAnchor={last ? 'end' : i === 0 ? 'start' : 'middle'} fontSize={last ? 20 : 15} fontFamily="var(--f-display)" fill="#1d1a19">
-                {fmt(vals[i])}
-              </text>
-              <text x={px} y={H - 8} textAnchor="middle" fontSize="10.5" fontFamily="var(--f-mono)" fill="#4d4845">
-                {new Date(grades[i].date).getMonth() + 1}/{new Date(grades[i].date).getDate()}
-              </text>
+            <g key={grades[i].id ?? i}>
+              <title>{`${md} · ${grades[i].note} · ${grades[i].score}/${grades[i].max}`}</title>
+              <circle cx={px} cy={py} r={last ? 8 : pts.length > 14 ? 4 : 5} fill={last ? '#ff48b0' : '#f3efe4'} stroke="#1d1a19" strokeWidth="2" style={last ? { mixBlendMode: 'multiply' } : undefined} />
+              {visible && (
+                <text x={last ? px - 12 : i === 0 ? px + 8 : px} y={nearT ? py + 24 : py - 13} textAnchor={last ? 'end' : i === 0 ? 'start' : 'middle'} fontSize={last ? 19 : 14} fontFamily="var(--f-display)" fill="#1d1a19">
+                  {fmt(vals[i])}
+                </text>
+              )}
+              {visible && (
+                <text x={px} y={H - 8} textAnchor="middle" fontSize="10.5" fontFamily="var(--f-mono)" fill="#4d4845">
+                  {md}
+                </text>
+              )}
             </g>
           );
         })}
       </svg>
+      {grades.length > 0 && (
+        <ul className="logs" style={{ marginTop: 10, maxHeight: 200, overflowY: 'auto' }}>
+          {[...grades].reverse().map((g) => {
+            const dt = new Date(g.date);
+            const md = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+            const pctStr = isPercent && g.max !== 100 && g.max > 0 ? ` (${Math.round((g.score / g.max) * 1000) / 10}%)` : '';
+            return (
+              <li key={g.id} style={{ gridTemplateColumns: onDeleteGrade ? '78px minmax(0, 1fr) auto auto' : '78px minmax(0, 1fr) auto' }}>
+                <span className="m">{md}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={g.note}>
+                  {g.note || '测验'}
+                </span>
+                <span className="m" style={{ fontWeight: 700 }}>
+                  {g.score}/{g.max}
+                  {pctStr}
+                </span>
+                {onDeleteGrade && (
+                  <button
+                    type="button"
+                    aria-label={`删除 ${g.note}`}
+                    title="删除这条成绩"
+                    onClick={() => onDeleteGrade(g.id)}
+                    style={{ border: '1px solid var(--k)', background: 'transparent', fontSize: 11, lineHeight: '14px', padding: '1px 5px', cursor: 'pointer' }}
+                  >
+                    ×
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

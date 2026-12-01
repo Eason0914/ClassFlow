@@ -8,6 +8,7 @@ import { DoodleLayer } from '../../artifact/src/components/Doodle.tsx';
 import { BlockModal, elapsedMin, EventModal, FocusCard, MoodModal, Toast, type FocusState } from '../../artifact/src/components/Modals.tsx';
 import { SettingsModal, type AuthControls, type ServerControls, type SettingsActions } from '../../artifact/src/components/Settings.tsx';
 import { TimetableImportModal } from '../../artifact/src/components/TimetableImportModal.tsx';
+import { GradeImportModal } from '../../artifact/src/components/GradeImportModal.tsx';
 import { OnboardingModal } from '../../artifact/src/components/OnboardingModal.tsx';
 import { pageTurn, setSound, stamp, tick } from '../../artifact/src/lib/sfx.ts';
 import { DayPoster, isoWeek, SidePanel, WeekStrip } from './schedule.tsx';
@@ -20,6 +21,7 @@ type Modal =
   | { kind: 'event'; ev: CalEvent }
   | { kind: 'settings' }
   | { kind: 'importTimetable' }
+  | { kind: 'importGrades' }
   | { kind: 'onboarding' }
   | { kind: 'mood'; minutes: number; taskId: string }
   | null;
@@ -390,6 +392,23 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
           onClose={() => setModal(null)}
         />
       ) : null;
+    if (modal.kind === 'importGrades')
+      return backend.server ? (
+        <GradeImportModal
+          subjects={data.settings.subjects.map((s) => s.name)}
+          parseGrades={(input) => backend.server!.parseGrades(input)}
+          onImport={async ({ replace, dedupe, grades }) => {
+            const err = await run({ t: 'importGrades', replace, dedupe, grades });
+            if (!err) {
+              stamp();
+              setSection('grades');
+              if (grades[0]?.subject) setGradeSel(grades[0].subject);
+            }
+            return err;
+          }}
+          onClose={() => setModal(null)}
+        />
+      ) : null;
     if (modal.kind === 'event')
       return (
         <EventModal
@@ -517,9 +536,14 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
                 </button>
               )}
               {backend.server && (
-                <button className="tool" onClick={() => setModal({ kind: 'importTimetable' })}>
-                  导入课表
-                </button>
+                <>
+                  <button className="tool" onClick={() => setModal({ kind: 'importTimetable' })}>
+                    导入课表
+                  </button>
+                  <button className="tool" onClick={() => setModal({ kind: 'importGrades' })}>
+                    导入成绩
+                  </button>
+                </>
               )}
               {data.subscriptions.some((s) => s.url.startsWith('demo://')) && (
                 <button className="tool" onClick={act.resyncDemo}>
@@ -588,6 +612,8 @@ export function App({ backend, auth }: { backend: Backend; auth?: AuthControls }
                   void run({ t: 'addGrade', ...g }, true);
                   setGradeSel(g.subject);
                 }}
+                onDeleteGrade={(gradeId) => void run({ t: 'deleteGrade', gradeId })}
+                onOpenImport={backend.server ? () => setModal({ kind: 'importGrades' }) : undefined}
               />
               <TimeReport data={data} now={now} />
             </>

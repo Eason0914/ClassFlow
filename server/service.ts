@@ -63,6 +63,10 @@ function opHistoryLabel(op: Op): string | null {
       return '完成任务';
     case 'addGrade':
       return `记录成绩：${op.subject}`;
+    case 'importGrades':
+      return `导入成绩（${op.grades.length} 条）`;
+    case 'deleteGrade':
+      return '删除成绩记录';
     case 'settings':
       return '修改设置';
     default:

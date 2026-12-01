@@ -403,7 +403,7 @@ export function sanitizeIntents(raw: unknown): Intent[] {
   return out;
 }
 
-function resolveCourseSubject(rawSubj: string | null | undefined, title: string, subjects: AppData['settings']['subjects']): string | null {
+export function resolveCourseSubject(rawSubj: string | null | undefined, title: string, subjects: AppData['settings']['subjects']): string | null {
   const explicit = rawSubj?.trim();
   if (explicit) {
     const exact = subjects.find((s) => s.name.toLowerCase() === explicit.toLowerCase());
